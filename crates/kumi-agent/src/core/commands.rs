@@ -104,6 +104,8 @@ pub enum Front {
     SwitchDaw,
     /// Willington's bindings in Live.
     Willington,
+    /// Serving this session to the panel in the producer's DAW.
+    Panel,
 }
 
 /// Which of [`Front`] a front end has.
@@ -113,6 +115,8 @@ pub struct Fronts {
     pub updates: bool,
     pub switch_daw: bool,
     pub willington: bool,
+    /// Serving this session to the panel in the producer's DAW.
+    pub panel: bool,
 }
 
 impl Fronts {
@@ -122,6 +126,7 @@ impl Fronts {
             Front::Updates => self.updates,
             Front::SwitchDaw => self.switch_daw,
             Front::Willington => self.willington,
+            Front::Panel => self.panel,
         }
     }
 }
@@ -279,6 +284,14 @@ pub const COMMANDS: &[Command] = {
             can(|c| c.map),
         ),
         command("/login", "⇥", Models, "Sign in to a provider", &["key"], can(|c| c.models)),
+        command(
+            "/panel",
+            "▣",
+            Conversation,
+            "Talk to this same Kumi from the panel in {app}: /panel, then /panel stop",
+            &["device", "window"],
+            front(Front::Panel),
+        ),
         command(
             "/loop",
             "∞",
@@ -607,6 +620,10 @@ pub enum Effect {
     },
     Login,
     Logout,
+    /// Serve this session to the panel in the producer's DAW, or (`stop`) stop serving it.
+    Panel {
+        words: String,
+    },
     Recipes,
     Memory,
     /// A kept conversation: the list (no word), or the one the word gives.
@@ -716,6 +733,9 @@ pub fn run(line: &str, now: &Now) -> Effect {
     }
     if let Some(words) = argument(line, "/model").filter(|_| can.models) {
         return Effect::Model { words };
+    }
+    if let Some(words) = argument(line, "/panel").filter(|_| fronts.panel) {
+        return Effect::Panel { words };
     }
     if !can.conversations && ["/resume", "/conversations", "/rename", "/fork"].into_iter().any(|verb| argument(line, verb).is_some()) {
         return Effect::Refused(Why::NotKept);

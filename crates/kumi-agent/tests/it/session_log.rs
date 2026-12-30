@@ -556,6 +556,7 @@ async fn the_log_tells_what_happened_not_how_things_are_now() {
             SessionEvent::Doing { text: "looking at 2:05".into() },
             SessionEvent::Watching { on: true },
             SessionEvent::Palette { palette: None },
+            SessionEvent::ModelChanged { model: Some("anthropic/claude-sonnet-5-5".into()), effort: None, fast: false },
             SessionEvent::SetAsked { ask: None },
             SessionEvent::Resend { text: "make it wider".into() },
             SessionEvent::Aside { id: 1, text: "It's at -6 dB.".into() },

@@ -1,5 +1,5 @@
 //! The native `kumi` process entrypoint and command dispatch.
-mod native;
+pub(crate) mod native;
 pub use native::{help, main_with, run, CliIo};
 
 /// Run the terminal application with each DAW's production integration.

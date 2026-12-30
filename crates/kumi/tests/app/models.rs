@@ -165,6 +165,38 @@ async fn sign_in_chatgpt(store: &Rc<dyn CredentialStore>) {
     };
     store.update("openai-codex", Box::new(move |_| async move { Ok(Some(Credential::Oauth(credential))) }.boxed_local())).await.unwrap();
 }
+/// A choice Kumi can't save isn't made: the model, effort and faster tier in use stay as they were, for the next message and
+/// in what a screen shows, and the conversation isn't told of another.
+#[tokio::test(flavor = "current_thread")]
+async fn a_choice_that_cant_be_saved_keeps_the_one_in_use() {
+    let listed = |slug: &str| {
+        json!({"slug":slug,"visibility":"list","service_tiers":[{"id":"priority","name":"Fast"}],
+            "supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}],"default_reasoning_level":"low"})
+    };
+    let f = Fixture::with_fetch(Env::new(), Listing::new(json!([listed("gpt-6-astra"), listed("gpt-6-luna")])));
+    sign_in_chatgpt(&f.store).await;
+    f.control.choose("openai-codex/gpt-6-astra").await.unwrap();
+    f.control.set_effort(Some(Effort::Low)).await.unwrap();
+    assert_eq!(f.control.current().effort, Some(Effort::Low));
+    let (before, changes) = (f.control.current(), f.changes.get());
+    // A folder where the settings were: they can't be written.
+    std::fs::remove_file(&f.settings_file).unwrap();
+    std::fs::create_dir(&f.settings_file).unwrap();
+    let why = f.control.choose("openai-codex/gpt-6-luna").await.unwrap_err().message();
+    assert!(why.starts_with("Kumi couldn't save that choice in its settings: "), "{why}");
+    assert_eq!(f.control.current(), before, "the model");
+    assert_eq!(f.control.binding().await.unwrap().id, "openai-codex/gpt-6-astra", "what the next message goes to");
+    assert!(f.control.set_effort(Some(Effort::High)).await.is_err());
+    assert_eq!(f.control.current(), before, "the effort");
+    assert!(f.control.set_fast(true).await.is_err());
+    assert!(!f.control.fast_enabled(), "the faster tier");
+    assert_eq!(f.changes.get(), changes, "nothing changed");
+    // Once they can be written again, the same choice goes through.
+    std::fs::remove_dir(&f.settings_file).unwrap();
+    f.control.choose("openai-codex/gpt-6-luna").await.unwrap();
+    assert_eq!(f.settings(), json!({"model":"openai-codex/gpt-6-luna","effort":"low"}));
+    assert_eq!(f.changes.get(), changes + 1);
+}
 #[tokio::test(flavor = "current_thread")]
 async fn fast_uses_the_tier_the_models_list_offers_persists_and_reaches_the_request() {
     let f = Fixture::with_fetch(Env::new(), Rc::new(Chatgpt));

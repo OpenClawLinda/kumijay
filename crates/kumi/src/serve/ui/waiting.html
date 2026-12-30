@@ -1,0 +1,188 @@
+<!doctype html>
+<!-- The page the panel's device in a DAW reads ($KUMI_HOME/panel.html), which a browser opens as a file. The device's box
+     has no way of its own to try again, so this page does it: it waits, and reads itself again every two seconds. While Kumi
+     serves the panel, the page has the panel in it (ui/build.mjs) and what mod.rs fills in below, and shows it here, on
+     itself. It never goes to Kumi's own address: once Kumi is gone a browser shows an error of its own there, on which
+     nothing of ours runs to come back. The colours are ui/style.css's. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Kumi</title>
+    <noscript><meta http-equiv="refresh" content="2" /></noscript>
+    <style>
+      :root {
+        color-scheme: dark;
+        background: #0e0f12;
+      }
+      body {
+        margin: 0;
+        color: #e7e8ec;
+        font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 10px;
+        background: #15171c;
+        border-bottom: 1px solid #272b33;
+      }
+      h1 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 650;
+        letter-spacing: 0.01em;
+      }
+      .state {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+        color: #9aa0ab;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #f2c14e;
+        box-shadow: 0 0 0 2px rgb(242 193 78 / 18%);
+      }
+      main {
+        margin: 10px;
+        padding: 9px 10px;
+        border: 1px solid #4a3a1a;
+        border-radius: 10px;
+        background: #1a1710;
+        font-size: 12px;
+      }
+      h2 {
+        margin: 0 0 3px;
+        font-size: 11px;
+        font-weight: 400;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #f2c14e;
+      }
+      p {
+        margin: 0;
+        color: #9aa0ab;
+      }
+      code {
+        display: block;
+        margin-top: 7px;
+        padding: 7px 9px;
+        border: 1px solid #2c3038;
+        border-radius: 7px;
+        background: #0b0d10;
+        color: #cfe3a8;
+        font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+        overflow-wrap: anywhere;
+        user-select: all;
+      }
+      /* On its way to a Kumi that is there: nothing to wait for, so nothing to read. */
+      .opening main,
+      .opening .state {
+        visibility: hidden;
+      }
+      /* A device's face in Live (ui/style.css has the same limit). */
+      @media (max-height: 319px) {
+        header {
+          padding: 2px 10px;
+        }
+        h1 {
+          font-size: 13px;
+        }
+        main {
+          margin: 6px 10px;
+          padding: 5px 8px;
+        }
+        code {
+          margin-top: 4px;
+          padding: 3px 8px;
+        }
+      }
+    </style>
+    <script type="application/json" id="kumi-run">null</script>
+    <script>
+      "use strict";
+      // The Kumi that serves the panel now: `seen` is a picture only it has, `wide` by `high`, or by `busy` while a panel has
+      // it; `ws` is where the panel talks to it. Null while none does.
+      var kumi = JSON.parse(document.getElementById("kumi-run").textContent);
+      // Any file of this computer's can show this page inside itself, and lay its own words over the panel's buttons. The
+      // device opens it as its browser's whole page, so inside another it is nobody's panel, and only ever waits.
+      if (window.top !== window) kumi = null;
+
+      // Kumi writes this page again when it starts, so it is read again until it says so.
+      function wait() {
+        document.documentElement.className = "";
+        // Remembered over the reload, so what it says doesn't blink.
+        try {
+          history.replaceState("waiting", "");
+        } catch (refused) {}
+        setTimeout(function () {
+          location.reload();
+        }, 2000);
+      }
+
+      // A Kumi that was killed leaves its address here, and any program may have its port by now. A page opened from a file
+      // can't read another's answer, but it can see a picture: one of the size, and at the name, that only that run knows.
+      // The panel looks the same way (ui/src/transport.ts). Each look has an address of its own, so none is remembered.
+      var looks = 0;
+      function look(then) {
+        var picture = new Image();
+        var over = false;
+        function answer(what) {
+          if (over) return;
+          over = true;
+          then(what);
+        }
+        picture.onload = function () {
+          var high = picture.naturalHeight;
+          answer(picture.naturalWidth !== kumi.wide ? "gone" : high === kumi.high ? "free" : high === kumi.busy ? "busy" : "gone");
+        };
+        picture.onerror = function () {
+          answer("gone");
+        };
+        setTimeout(answer, 3000, "gone");
+        looks += 1;
+        picture.src = kumi.seen + "?" + looks;
+      }
+      if (kumi) kumi.look = look;
+
+      // The panel in place of this page's own words.
+      function open() {
+        document.querySelector("style").remove();
+        document.documentElement.className = "";
+        document.body.replaceChildren(document.getElementById("kumi-panel").content);
+      }
+
+      if (kumi && history.state !== "waiting") document.documentElement.className = "opening";
+      addEventListener("load", function () {
+        setTimeout(function () {
+          if (!kumi) return wait();
+          look(function (what) {
+            if (what === "gone") wait();
+            else open();
+          });
+        }, 0);
+      });
+      // A browser may bring this page back as it was left, with an address that is out of date.
+      addEventListener("pageshow", function (event) {
+        if (event.persisted) location.reload();
+      });
+    </script>
+  </head>
+  <body>
+    <header>
+      <h1>Kumi</h1>
+      <span class="state"><span class="dot" aria-hidden="true"></span>waiting</span>
+    </header>
+    <main>
+      <h2>Waiting for Kumi</h2>
+      <p>Type /panel in Kumi, or run this in a terminal. The panel opens here by itself.</p>
+      <code>kumi --panel</code>
+    </main>
+  </body>
+</html>

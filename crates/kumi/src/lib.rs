@@ -20,6 +20,7 @@ pub mod map;
 pub mod map_server;
 pub mod model_lists;
 pub mod models;
+pub mod panel;
 pub mod print;
 pub mod process;
 pub mod report;

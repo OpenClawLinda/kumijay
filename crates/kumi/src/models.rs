@@ -16,7 +16,7 @@ use kumi_ai::{
     providers::{
         api_key_from, chat_only,
         local::{self, LocalBinding, LocalKind, LocalModelOptions, LocalServer},
-        models::{check_api_key, list_models, ApiKeyCheck, ListOptions, ModelInfo, ServiceTier, Transport},
+        models::{check_api_key, list_models, ApiKeyCheck, FactsFrom, ListOptions, ModelInfo, ServiceTier, Transport},
         parse_model_id, resolve_model, table, Effort, KeySource, ProviderId, ResolveModelOptions, SignIn,
     },
 };
@@ -48,6 +48,22 @@ pub struct ModelControlOptions {
     /// Where the cloud providers' model lists are kept between runs (None: not kept, each run lists them). Kept lists
     /// are listed again in the background, which needs a `LocalSet`.
     pub lists: Option<KeptLists>,
+}
+/// A model's line in a list to choose from: its description, then what to know before choosing it.
+pub fn detail(model: &ModelInfo) -> String {
+    let mut detail: Vec<String> = model.description.iter().cloned().collect();
+    // A model on this computer says it in its description, in the DAW's words.
+    if model.tools == Some(false) && model.r#where.is_none() {
+        detail.push("chat only".into());
+    }
+    detail.extend(model.labels.iter().cloned());
+    if model.status.as_deref() == Some("deprecated") {
+        detail.push("deprecated".into());
+    }
+    if model.facts_from == Some(FactsFrom::Guess) {
+        detail.push("unverified".into());
+    }
+    detail.join(" · ")
 }
 #[derive(Clone)]
 enum Bound {
@@ -236,14 +252,14 @@ impl ModelControl {
             }
         }
     }
-    fn save(&self) -> Result<(), RuntimeError> {
-        let state = self.inner.state.borrow();
+    /// Saves a choice of model, effort and faster tier. Before it's the one in use: one that can't be saved isn't made.
+    fn save(&self, model: Option<&str>, effort: Option<Effort>, fast: bool) -> Result<(), RuntimeError> {
         let (kept, effort) = if self.inner.pinned {
             let saved = read_settings(&self.inner.options.settings_file);
-            let effort = if saved.model.is_none() || saved.model == state.model { state.effort } else { saved.effort };
+            let effort = if saved.model.is_none() || saved.model.as_deref() == model { effort } else { saved.effort };
             (saved.model, effort)
         } else {
-            (state.model.clone(), state.effort)
+            (model.map(str::to_string), effort)
         };
         let mut settings = json!({});
         if let Some(kept) = kept.filter(|s| !s.is_empty()) {
@@ -252,10 +268,11 @@ impl ModelControl {
         if let Some(effort) = effort {
             settings["effort"] = json!(effort);
         }
-        if state.fast {
+        if fast {
             settings["fast"] = json!(true);
         }
         write_settings(&self.inner.options.settings_file, &settings)
+            .map_err(|error| RuntimeError::plain(format!("Kumi couldn't save that choice in its settings: {}.", error.message())))
     }
     /// The faster tier this model's provider lists for it, if any (read from its model list, once).
     async fn tier_of(&self, id: &str) -> Option<ServiceTier> {
@@ -672,6 +689,7 @@ impl ModelControl {
         };
         let tier = self.tier_for(next).await;
         let binding = self.bind(next, keep, tier.clone()).await?;
+        self.save(Some(next), keep, self.fast_enabled())?;
         {
             let mut state = self.inner.state.borrow_mut();
             state.model = Some(next.into());
@@ -679,7 +697,6 @@ impl ModelControl {
             state.binding = None;
             state.bound = Some(CachedBinding { model: next.into(), effort: keep, tier, binding: binding.clone() });
         }
-        self.save()?;
         (self.inner.options.changed)().await?;
         if let Some(asked) = binding.asked() {
             asked.await;
@@ -703,13 +720,14 @@ impl ModelControl {
                 .into());
             }
         }
+        let model = self.inner.state.borrow().model.clone();
+        self.save(model.as_deref(), next, self.fast_enabled())?;
         {
             let mut state = self.inner.state.borrow_mut();
             state.effort = next;
             state.binding = None;
             state.bound = None;
         }
-        self.save()?;
         (self.inner.options.changed)().await
     }
     /// Whether `/fast` is on, whether or not the current model has a faster tier.
@@ -727,12 +745,16 @@ impl ModelControl {
         if on && tier.is_none() {
             return Ok(None);
         }
+        let (model, effort) = {
+            let state = self.inner.state.borrow();
+            (state.model.clone(), state.effort)
+        };
+        self.save(model.as_deref(), effort, on)?;
         {
             let mut state = self.inner.state.borrow_mut();
             state.fast = on;
             state.bound = None;
         }
-        self.save()?;
         (self.inner.options.changed)().await?;
         Ok(tier)
     }

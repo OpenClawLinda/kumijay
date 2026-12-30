@@ -42,6 +42,7 @@ pub mod mutations;
 pub mod notes;
 pub mod observation;
 pub mod options;
+pub mod panel_device;
 pub mod parameters;
 pub mod plugin_presets;
 pub use options::AbletonOptions;

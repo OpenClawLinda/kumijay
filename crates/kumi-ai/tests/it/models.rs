@@ -4,7 +4,7 @@ use kumi_ai::{
     error::LanguageModelError,
     http::{Fetch, FetchInit, Headers, Response},
     providers::{
-        models::{check_api_key, list_models, ApiKeyCheck, ListOptions, Transport},
+        models::{check_api_key, list_models, older_models, ApiKeyCheck, ListOptions, ModelInfo, Transport},
         Effort, ProviderId,
     },
 };
@@ -236,4 +236,65 @@ fn a_model_list_kept_before_kumi_knew_more_facts_reads_back_and_a_new_one_round_
         (&json!(["image", "pdf"]), &json!("anthropic"), &json!("catalog"))
     );
     assert_eq!(serde_json::from_value::<kumi_ai::providers::models::ModelInfo>(value).unwrap(), new);
+}
+
+/// Which models of a list are older ones, as the provider says it: Claude's list names each model's line, newest first, and
+/// ChatGPT's the model to use instead of one. A list that says neither has none, whatever its models are called.
+#[tokio::test]
+async fn a_provider_that_says_which_models_are_older_tells_them_apart() {
+    let (_dir, store) = store();
+    store
+        .update_with("openai-codex", |_| async {
+            Ok(Some(Credential::Oauth(OAuthCredential {
+                access: "access".into(),
+                refresh: "refresh-1".into(),
+                expires: now_ms() as f64 + 86400000.,
+                account_id: "acct-1".into(),
+            })))
+        })
+        .await
+        .unwrap();
+    let (fetch, _) = server(|url, _| {
+        Ok(match url {
+            "https://api.anthropic.com/v1/models?limit=100" => Response::json_response(
+                200,
+                json!({"data":[
+                    {"id":"claude-sonnet-5-5","line":"sonnet"},{"id":"claude-opus-5-5","line":"opus"},
+                    {"id":"claude-opus-5","line":"opus"},{"id":"claude-opus-next","line":null},{"id":"claude-sonnet-5","line":"sonnet"},
+                    {"id":"claude-sonnet-4-6"},{"id":"claude-odd","line":7}]}),
+            ),
+            "https://api.openai.com/v1/models" => Response::json_response(
+                200,
+                json!({"data":[{"id":"gpt-6-astra","created":2,"line":"astra"},{"id":"gpt-5.5","created":1,"line":"astra"}]}),
+            ),
+            url if url.starts_with("https://chatgpt.com/backend-api/codex/models") => Response::json_response(
+                200,
+                json!({"models":[
+                    {"slug":"gpt-6-sol","priority":1,"visibility":"list","upgrade":null},
+                    {"slug":"gpt-5.6-sol","priority":2,"visibility":"list","upgrade":{"model":"gpt-6-sol","migration_markdown":"Meet it"}},
+                    {"slug":"gpt-5.5","priority":3,"visibility":"list","upgrade":{"model":"gpt-6-reserve"}},
+                    {"slug":"gpt-6-reserve","priority":4,"visibility":"hide"},
+                    {"slug":"gpt-6-luna","priority":5,"visibility":"list","upgrade":{"model":"gpt-6-luna"}},
+                    {"slug":"gpt-odd","priority":6,"visibility":"list","upgrade":{"model":7}}]}),
+            ),
+            _ => Response::text_response(404, "not found"),
+        })
+    });
+    let env: std::collections::HashMap<String, String> =
+        [("ANTHROPIC_API_KEY".into(), "a-key".into()), ("OPENAI_API_KEY".into(), "a-key".into())].into();
+    let older = |id: &'static str| {
+        let mut options = opts(store.clone(), fetch.clone());
+        options.env = Some(env.clone());
+        async move {
+            let models = list_models(ProviderId::parse(id).unwrap(), options).await.unwrap();
+            // As the list is kept for the next run, too.
+            let kept: Vec<ModelInfo> = serde_json::from_value(serde_json::to_value(&models).unwrap()).unwrap();
+            let named = |models: &[ModelInfo]| older_models(models).into_iter().map(|model| model.model.clone()).collect::<Vec<_>>();
+            assert_eq!(named(&kept), named(&models));
+            named(&models)
+        }
+    };
+    assert_eq!(older("anthropic").await, ["claude-opus-5", "claude-sonnet-5"]);
+    assert_eq!(older("openai-codex").await, ["gpt-5.6-sol"], "the one to use instead of GPT-5.5 isn't in this list");
+    assert!(older("openai").await.is_empty(), "OpenAI's list has no lines");
 }

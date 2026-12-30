@@ -1667,3 +1667,164 @@ case!(a_keys_json_that_isnt_json_is_said_and_kumis_own_keys_stand, async {
     h.wait_until_hidden("Keys and commands").await;
     h.close().await;
 });
+
+case!(panel_says_where_to_look_starts_once_and_stops_when_told, async {
+    // What the screen is given: starting answers with a line, stopping says whether it was serving.
+    let serving: Rc<RefCell<Option<String>>> = Rc::default();
+    let starts = Rc::new(Cell::new(0u32));
+    // Every event the screen hears is passed on, so a served panel hears it too.
+    use kumi_agent::core::contracts::SessionEvent;
+    let told: Rc<RefCell<Vec<SessionEvent>>> = Rc::default();
+    let control = {
+        let (serving, starts) = (serving.clone(), starts.clone());
+        let started = serving.clone();
+        kumi::tui::app::PanelControl {
+            start: Rc::new(move || {
+                let (started, starts) = (started.clone(), starts.clone());
+                async move {
+                    starts.set(starts.get() + 1);
+                    let line = "Kumi is on 127.0.0.1:45553; the panel's device opens /tmp/.kumi/panel.html. /panel stop ends it.";
+                    *started.borrow_mut() = Some(line.to_string());
+                    Ok(line.to_string())
+                }
+                .boxed_local()
+            }),
+            stop: {
+                let serving = serving.clone();
+                Rc::new(move || serving.borrow_mut().take().is_some())
+            },
+            serving: {
+                let serving = serving.clone();
+                Rc::new(move || serving.borrow().clone())
+            },
+            heard: {
+                let told = told.clone();
+                Rc::new(move |event| told.borrow_mut().push(event.clone()))
+            },
+        }
+    };
+    let session = Rc::new(Control::default());
+    session.set("aside", json!("About a minute."));
+    let h = Harness::with(100, 24, session, |options| options.panel_server = Some(control));
+    h.start().await;
+    h.connect();
+    // Each once, whichever way it came: what the session says to the screen that built it, and what its handle says.
+    told.borrow_mut().clear();
+    h.emit(json!({"type": "notice", "message": "Read-only request."}));
+    h.type_text("/btw how long can its tail be?\r").await;
+    h.wait_for("About a minute.").await;
+    h.type_text("\x1b").await;
+    h.wait_until_hidden("btw ·").await;
+    let heard = |wanted: fn(&SessionEvent) -> bool| told.borrow().iter().filter(|event| wanted(event)).count();
+    assert_eq!(heard(|event| matches!(event, SessionEvent::Notice { .. })), 1);
+    assert_eq!(heard(|event| matches!(event, SessionEvent::Aside { text, .. } if text == "About a minute.")), 1);
+    // Nothing is served until it's asked for.
+    assert_eq!(starts.get(), 0);
+    h.type_text("/panel\r").await;
+    h.wait_for("127.0.0.1:45553").await;
+    h.has("[panel] Kumi is on 127.0.0.1:45553");
+    assert_eq!(starts.get(), 1);
+    // Asked again while it serves: the same line, and no second server.
+    h.type_text("/panel\r").await;
+    h.wait_for("127.0.0.1:45553").await;
+    assert_eq!(starts.get(), 1, "one server at a time");
+    // Stopped, and stopped again when it isn't serving.
+    h.type_text("/panel stop\r").await;
+    h.wait_for("isn't serving the panel any more").await;
+    assert!(serving.borrow().is_none());
+    h.type_text("/panel stop\r").await;
+    h.wait_for("wasn't serving the panel").await;
+    // Words it doesn't take say what it does take, and start nothing.
+    h.type_text("/panel now\r").await;
+    h.wait_for("/panel serves the panel").await;
+    assert_eq!(starts.get(), 1);
+});
+
+case!(a_panel_served_from_the_screen_hears_the_session_it_shows, async {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::Message};
+    // The real thing `/panel` is given: the screen's own session, served by kumi::panel::serving.
+    let home = tempfile::tempdir().unwrap();
+    let control = Rc::new(Control::default());
+    let env = kumi_types::system::Env::from([("KUMI_HOME".to_string(), home.path().display().to_string())]);
+    let serving = kumi::panel::serving(control.clone(), env);
+    let h = Harness::with(240, 24, control.clone(), |options| options.panel_server = Some(serving));
+    h.start().await;
+    h.connect();
+    h.type_text("/panel\r").await;
+    h.wait_for("127.0.0.1").await;
+    // It names the page the device opens, not the endpoint file, which no device reads.
+    let told = format!("the panel's device opens {}.", home.path().join("panel.html").display());
+    assert!(h.screen().iter().any(|line| line.contains(&told)), "{told:?} in:\n{}", h.screen().join("\n"));
+    // Where a client that isn't the device would look, and what it carries.
+    let said: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.path().join("ui.json")).unwrap()).unwrap();
+    let (port, token) = (said["port"].as_u64().unwrap(), said["url"].as_str().unwrap().split("token=").nth(1).unwrap().to_string());
+    let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
+    request.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let stream = tokio::net::TcpStream::connect(("127.0.0.1", port as u16)).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
+    async fn hears(socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> serde_json::Value {
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await {
+                Ok(Some(Ok(Message::Text(text)))) => return serde_json::from_str(&text).unwrap(),
+                Ok(Some(Ok(_))) => continue,
+                other => panic!("the panel heard nothing: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(hears(&mut socket).await["type"], "ready");
+    // What the session says reaches the screen the way the app delivers it, and the panel with it: the screen holds
+    // the session's one listener, and passes what it hears on.
+    h.emit(serde_json::json!({"type": "text", "text": "Lifting the snare"}));
+    let heard = hears(&mut socket).await;
+    assert_eq!((heard["type"].as_str(), heard["text"].as_str()), (Some("text.delta"), Some("Lifting the snare")));
+    // Once it stops serving, the panel's socket goes with it.
+    h.type_text("/panel stop\r").await;
+    h.wait_for("isn't serving the panel any more").await;
+    let _ = socket.close(None).await;
+});
+
+case!(quitting_kumi_takes_the_panel_with_it, async {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let home = tempfile::tempdir().unwrap();
+    let control = Rc::new(Control::default());
+    let env = kumi_types::system::Env::from([("KUMI_HOME".to_string(), home.path().display().to_string())]);
+    let serving = kumi::panel::serving(control.clone(), env);
+    let h = Harness::with(100, 24, control.clone(), |options| options.panel_server = Some(serving));
+    h.start().await;
+    h.connect();
+    h.type_text("/panel\r").await;
+    h.wait_for("127.0.0.1").await;
+    let endpoint = home.path().join("ui.json");
+    let said: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&endpoint).unwrap()).unwrap();
+    let (port, token) = (said["port"].as_u64().unwrap(), said["url"].as_str().unwrap().split("token=").nth(1).unwrap().to_string());
+    // The producer quits: what the panel needs to find Kumi goes with it, and so does this run's token.
+    h.type_text("/quit\r").await;
+    for _ in 0..200 {
+        if !endpoint.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!endpoint.exists(), "a quit leaves no endpoint file naming a port nobody is on");
+    let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
+    request.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let reached = tokio::net::TcpStream::connect(("127.0.0.1", port as u16)).await;
+    if let Ok(stream) = reached {
+        assert!(tokio_tungstenite::client_async(request, stream).await.is_err(), "and nothing of it still serves");
+    }
+});
+
+// The model chosen somewhere else (the panel, on this very session): the header names it once the session says so.
+case!(the_header_names_a_model_chosen_elsewhere, async {
+    use kumi::models::ModelController;
+    let fake = models::FakeModels::catalog();
+    let h = Harness::with(120, 36, Control::with_models(fake.clone()), |_| {});
+    h.start().await;
+    h.connect();
+    h.wait_for("GPT-6 Astra").await;
+    fake.choose("openai-codex/gpt-6-luna").await.unwrap();
+    h.emit(json!({"type":"model-changed","model":"openai-codex/gpt-6-luna","fast":false}));
+    h.wait_for("GPT-6 Luna").await;
+    h.close().await;
+});

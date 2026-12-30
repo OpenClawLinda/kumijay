@@ -1268,6 +1268,113 @@ fn kumis_own_devices_keep_its_standard_for_max_patchers() {
     }
 }
 
+/// The face of Kumi's panel, as Max saves a device whose face is a browser: a `jweb` box with the URL it reads in its text,
+/// sized on the face. `text` is the box's text, so a test can put a name Max doesn't know in the same shape.
+fn panel_device(text: &str, rect: [f64; 4]) -> Value {
+    let jweb = json!({ "id": "obj-1", "varname": "kumi-panel", "maxclass": "newobj", "text": text, "numinlets": 1, "numoutlets": 1,
+        "outlettype": [""], "presentation": 1, "presentation_rect": rect, "patching_rect": [20.0, 20.0, rect[2], rect[3]] });
+    json!({ "patcher": {
+        "fileversion": 1, "appversion": { "major": 9, "minor": 1, "revision": 5, "architecture": "x64", "modernui": 1 },
+        "classnamespace": "box", "devicewidth": 360.0,
+        "boxes": [
+            { "box": jweb },
+            // A title listed after the browser: a jweb that hid what's behind it would cover this.
+            { "box": { "id": "obj-2", "maxclass": "comment", "text": "Kumi", "numinlets": 1, "numoutlets": 0,
+                "presentation": 1, "presentation_rect": [10.0, 10.0, 100.0, 20.0], "patching_rect": [20.0, 220.0, 100.0, 20.0] } }
+        ],
+        "lines": []
+    } })
+}
+
+#[test]
+fn a_jweb_box_with_its_url_and_size_survives_a_round_trip_and_the_builder_knows_its_ports() {
+    use kumi_daw_ableton::devices::patch::check::check_with;
+    use kumi_daw_ableton::devices::patch::notation::{expand, parse_beside, Outside};
+    use kumi_daw_ableton::devices::patch::reference::Reference;
+    use kumi_daw_ableton::devices::patch::standard::standard;
+    use kumi_daw_ableton::devices::patch::{NoFiles, Patcher};
+    use std::collections::{BTreeMap, HashMap};
+
+    // Read and written back, the box Max saved is exactly the box Max saved: its URL text, its size, its place on the
+    // face, none of them touched by the builder.
+    let device = panel_device("jweb http://127.0.0.1:1/", [0.0, 0.0, 360.0, 160.0]);
+    assert_eq!(Patcher::read(&device, &NoFiles).to_document(), device, "a jweb box survives the round trip unaltered");
+
+    // Kumi knows jweb of its own, with one inlet and one outlet, without a machine's Max having learned it: a patch can
+    // be built with it, and its ports are right (before, an uncounted object took the ports its cords used, and the
+    // saved box had no outlet at all).
+    let reference = Reference::default();
+    let ports = reference.ports("jweb http://127.0.0.1:1/").expect("Kumi knows the box of Kumi's panel");
+    assert_eq!((ports.inlets, ports.outlets), (1, 1));
+    let (notation, found) = parse_beside("panel = [jweb http://127.0.0.1:1/]", &Default::default());
+    assert!(found.is_empty(), "{found:?}");
+    let outside = Outside { boxes: HashMap::new(), controls: BTreeMap::new(), reference: Some(&reference), output_stage: false };
+    let expanded = expand(&notation, &outside);
+    assert!(expanded.found.is_empty(), "{:?}", expanded.found.wrong);
+    let made = &expanded.boxes[0]["box"];
+    assert_eq!(made["text"], "jweb http://127.0.0.1:1/");
+    assert_eq!((made["numinlets"].clone(), made["numoutlets"].clone()), (json!(1), json!(1)));
+    // And it is a known object to the checker, so a device it's in is checked, not called unknown.
+    assert!(check_with(&Patcher::read(&device, &NoFiles), standard(), Some(&reference)).findings.is_empty());
+}
+
+#[test]
+fn a_device_whose_face_is_the_panel_browser_passes_the_face_checks_and_its_size_counts() {
+    use kumi_daw_ableton::devices::face::hidden_by_panels;
+    use kumi_daw_ableton::devices::patch::check::{check_with, HIDDEN_BY_PANEL, PAST_DEVICE_WIDTH};
+    use kumi_daw_ableton::devices::patch::reference::Reference;
+    use kumi_daw_ableton::devices::patch::standard::standard;
+    use kumi_daw_ableton::devices::patch::{NoFiles, Patcher};
+
+    let reference = Reference::default();
+    let report = |rect: [f64; 4]| {
+        let device = panel_device("jweb http://127.0.0.1:1/", rect);
+        check_with(&Patcher::read(&device, &NoFiles), standard(), Some(&reference))
+    };
+    // A jweb on the face is a box on the face: it hides nothing itself, though a title is listed after it.
+    let within = panel_device("jweb http://127.0.0.1:1/", [0.0, 0.0, 360.0, 160.0]);
+    assert!(hidden_by_panels(&within).is_empty(), "{:?}", hidden_by_panels(&within));
+    let passed = report([0.0, 0.0, 360.0, 160.0]);
+    assert_eq!(passed.counts().get(HIDDEN_BY_PANEL).copied(), None, "{:?}", passed.findings);
+    assert!(passed.findings.is_empty(), "{:?}", passed.findings);
+    // Its width and height are the face's, not a backdrop's: one reaching past the device's width is cut off, as any
+    // other box shown on the face is.
+    let past = report([200.0, 0.0, 360.0, 160.0]);
+    assert_eq!(past.counts().get(PAST_DEVICE_WIDTH), Some(&1), "{:?}", past.findings);
+    assert!(past.findings[0].says.starts_with("[jweb http://127.0.0.1:1/] is on the face from x 200 to 560"), "{}", past.findings[0]);
+}
+
+#[test]
+fn an_unknown_object_of_the_panel_browsers_shape_is_still_refused() {
+    use kumi_daw_ableton::devices::patch::check::{check_with, UNKNOWN_OBJECT};
+    use kumi_daw_ableton::devices::patch::notation::{expand, Outside};
+    use kumi_daw_ableton::devices::patch::reference::Reference;
+    use kumi_daw_ableton::devices::patch::standard::standard;
+    use kumi_daw_ableton::devices::patch::{NoFiles, Patcher};
+    use std::collections::{BTreeMap, HashMap};
+
+    // The same box with a name Max hasn't got: knowing jweb didn't open the door to any name.
+    let device = panel_device("jwebx http://127.0.0.1:1/", [0.0, 0.0, 360.0, 160.0]);
+    let reference = Reference::default();
+    let report = check_with(&Patcher::read(&device, &NoFiles), standard(), Some(&reference));
+    assert_eq!(report.counts().get(UNKNOWN_OBJECT), Some(&1), "{:?}", report.findings);
+    let said: Vec<String> = report.findings.iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(
+        said[0],
+        "patch.unknown-object: [jwebx http://127.0.0.1:1/] isn't an object this machine's Max knows: check its name (a typo, an object from a package that isn't installed, or an abstraction the device doesn't hold)."
+    );
+    assert_eq!(Reference::default().object("jwebx").map(|_| ()), None);
+    // The builder says so too, as it reads the line, and its box is not made as one.
+    let (notation, _) = kumi_daw_ableton::devices::patch::notation::parse("panel = [jwebx http://127.0.0.1:1/]");
+    let outside = Outside { boxes: HashMap::new(), controls: BTreeMap::new(), reference: Some(&reference), output_stage: false };
+    let expanded = expand(&notation, &outside);
+    assert_eq!(
+        expanded.found.wrong,
+        ["line 1: [jwebx] isn't an object in this Max, so Max will show [jwebx http://127.0.0.1:1/] as a broken box: check its name (make_device with objects can look one up)."]
+    );
+}
+
 /// A MIDI echo as Max saves one, with nothing of Kumi's in it: boxes numbered by Max, a dial with its parameter, and a
 /// comment and a backdrop on its face.
 fn downloaded_echo() -> Value {

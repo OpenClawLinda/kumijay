@@ -15,7 +15,7 @@ pub use installation::{installation_checks, kumi_on_path, InstallationIo};
 use kumi_ai::{
     auth::{
         openai_codex::OPENAI_CODEX,
-        store::{open_credential_store, Credential, CredentialStore},
+        store::{open_credential_store, unsupported_notice, Credential, CredentialStore},
     },
     providers::{
         api_key_for,
@@ -374,6 +374,9 @@ pub async fn doctor_checks(io: &DoctorIo) -> Result<Vec<Check>, RuntimeError> {
         checks.insert(0, Check::fix(format!("Kumi won't start: {problem}"), Some("Set KUMI_DAW to one of those, or unset it".into())));
     }
     checks.extend(server_checks(&servers, env, said));
+    if let Some(unsupported) = unsupported_notice(&open_credential_store(load_auth_file(env)?)).await {
+        checks.push(Check::note(unsupported, None));
+    }
     // Each DAW's bridge and whether Kumi reaches the DAW through it.
     let daw = io.daw();
     for provider in crate::daw::providers().into_iter().filter(|provider| crate::daw::in_use(*provider, env)) {

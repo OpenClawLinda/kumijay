@@ -1969,6 +1969,16 @@
     "type": "palette"
   },
   {
+    "type": "model-changed",
+    "model": "openai/gpt-5.5",
+    "effort": "high",
+    "fast": true
+  },
+  {
+    "type": "model-changed",
+    "fast": false
+  },
+  {
     "type": "taken-back",
     "requests": 2,
     "replay": {

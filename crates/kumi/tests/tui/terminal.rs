@@ -1397,7 +1397,8 @@ async fn plain_mode_answers_every_command_the_table_offers_its_session() {
             flush().await;
             // As plain mode reads them: the session's, and every part a front end can have but a voice.
             let can = f.control.capabilities();
-            let fronts = Fronts { voice: false, updates: true, switch_daw: true, willington: true };
+            // Plain mode has no session left to serve, so no panel either.
+            let fronts = Fronts { voice: false, updates: true, switch_daw: true, willington: true, panel: false };
             let names: Vec<&str> = COMMANDS
                 .iter()
                 .filter(|command| command.offered(&can, &fronts))

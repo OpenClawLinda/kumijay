@@ -80,6 +80,13 @@ fn name(item: &Value) -> String {
         .unwrap_or_else(|| "a box".into())
 }
 
+/// Whether a box draws an opaque fill over the boxes behind it: only a panel does. A `jweb` (the browser of Kumi's panel)
+/// renders its page in its own box and hides nothing; it takes a size of its own, a positive width and height, so it is
+/// checked for where it sits like any other box on the face.
+fn hides_whats_behind(item: &Value) -> bool {
+    item["maxclass"] == "panel"
+}
+
 /// What the device's opaque panels hide on its face, a line each: the panel, and the presentation objects listed
 /// after it in its layer that it covers. Empty when nothing is hidden.
 pub fn hidden_by_panels(patcher: &Value) -> Vec<String> {
@@ -88,7 +95,7 @@ pub fn hidden_by_panels(patcher: &Value) -> Vec<String> {
     let layer = |item: &Value| item["background"].as_f64() == Some(1.);
     let mut lines = vec![];
     for (at, panel) in boxes.iter().enumerate() {
-        if panel["maxclass"] != "panel" || !shown(panel) || fill(panel) < OPAQUE {
+        if !hides_whats_behind(panel) || !shown(panel) || fill(panel) < OPAQUE {
             continue;
         }
         let Some(area) = Rect::of(&panel["presentation_rect"]) else { continue };
@@ -171,6 +178,11 @@ mod tests {
     fn dial(id: &str, rect: [f64; 4]) -> Value {
         json!({"id":id,"varname":id,"maxclass":"live.dial","presentation":1,"presentation_rect":rect})
     }
+    /// The browser of Kumi's panel: a jweb box on the face, with the URL it reads in its text.
+    fn jweb(id: &str, rect: [f64; 4]) -> Value {
+        json!({"id":id,"varname":id,"maxclass":"newobj","text":"jweb http://127.0.0.1:1/","numinlets":1,"numoutlets":1,"outlettype":[""],
+            "presentation":1,"presentation_rect":rect,"patching_rect":[0.,0.,rect[2],rect[3]]})
+    }
 
     #[test]
     fn a_backdrop_listed_first_hides_the_decorations_after_it_and_not_the_controls() {
@@ -213,6 +225,23 @@ mod tests {
         assert!(
             hidden_by_panels(&face(vec![gradient, comment("obj-2", "title", [10., 10., 100., 20.])])).is_empty(),
             "a gradient to clear"
+        );
+    }
+
+    #[test]
+    fn the_panels_browser_hides_nothing_and_a_panel_before_it_can_hide_it() {
+        // The face of Kumi's panel is a browser: it renders its page in its own box, so a title listed after it in its layer
+        // stays seen.
+        let caption = json!({"id":"obj-2","maxclass":"comment","text":"Kumi","presentation":1,"presentation_rect":[10.,10.,100.,20.]});
+        let browser = face(vec![jweb("kumi-panel", [0., 0., 360., 160.]), caption]);
+        assert!(hidden_by_panels(&browser).is_empty(), "{:?}", hidden_by_panels(&browser));
+        // A panel drawn over it still hides it, as it would any other box in its layer: only a panel hides.
+        let covered = face(vec![panel("back", [0., 0., 360., 160.], false, [0., 0., 0., 1.]), jweb("kumi-panel", [20., 20., 300., 120.])]);
+        let lines = hidden_by_panels(&covered);
+        assert_eq!(
+            lines,
+            ["`back` (360×160, opaque) is drawn over 1 object listed after it in its layer: `kumi-panel`"],
+            "the panel hides the browser, and the browser hides nothing"
         );
     }
 

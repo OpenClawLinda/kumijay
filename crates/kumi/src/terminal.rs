@@ -120,7 +120,7 @@ fn all_on() -> Now {
     for value in can.as_object_mut().into_iter().flat_map(|can| can.values_mut()) {
         *value = Value::Bool(true);
     }
-    let fronts = Fronts { voice: true, updates: true, switch_daw: true, willington: true };
+    let fronts = Fronts { voice: true, updates: true, switch_daw: true, willington: true, panel: true };
     // (`reads_only` says what the DAW is, not something the session can do: off, as the most a session can do)
     let can = Capabilities { reads_only: false, ..serde_json::from_value(can).unwrap_or_default() };
     Now { busy: false, goal_running: false, can, fronts }
@@ -798,6 +798,8 @@ impl PlainTerminal {
             updates: options.updates.is_some(),
             switch_daw: options.switch_daw.is_some(),
             willington: options.willington.is_some(),
+            // Plain mode has no panel: it is one request and an answer, with no session left to serve.
+            panel: false,
         };
         let can = options.session.capabilities();
         let goal_running = {
@@ -813,6 +815,9 @@ impl PlainTerminal {
         match effect {
             Effect::Quit => {
                 self.finish(0).await;
+            }
+            Effect::Panel { .. } => {
+                self.notice(&format!("[panel] {} --panel serves the panel; this mode has no session to serve.", *KUMI));
             }
             Effect::Help { filter } => {
                 let matches = crate::has::help_filter(&filter);

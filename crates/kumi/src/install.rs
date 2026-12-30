@@ -361,6 +361,10 @@ fn shown_and_typed(home: &str) -> (String, String) {
     };
     (shown, typed)
 }
+/// `path` as a shell takes it for one word, their home folder as ~ where that stays plain.
+pub fn typed(path: &str) -> String {
+    shown_and_typed(path).1
+}
 /// The command that gives Kumi's folder back to this account.
 pub fn chown_line(home: &str) -> String {
     format!("sudo chown -R $USER {}", shown_and_typed(home).1)

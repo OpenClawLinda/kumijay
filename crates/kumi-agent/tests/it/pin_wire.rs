@@ -800,6 +800,12 @@ fn events() -> Vec<SessionEvent> {
         }),
     });
     events.push(SessionEvent::Palette { palette: None });
+    events.push(SessionEvent::ModelChanged {
+        model: Some("openai/gpt-5.5".into()),
+        effort: Some(kumi_ai::providers::Effort::High),
+        fast: true,
+    });
+    events.push(SessionEvent::ModelChanged { model: None, effort: None, fast: false });
     events.push(SessionEvent::TakenBack {
         requests: 2,
         replay: Some(Replay {
@@ -917,6 +923,7 @@ fn variant(event: &SessionEvent) -> &'static str {
         SessionEvent::Job(_) => "Job",
         SessionEvent::CarryOn { .. } => "CarryOn",
         SessionEvent::Palette { .. } => "Palette",
+        SessionEvent::ModelChanged { .. } => "ModelChanged",
         SessionEvent::TakenBack { .. } => "TakenBack",
         SessionEvent::Forked { .. } => "Forked",
         SessionEvent::Aside { .. } => "Aside",
@@ -940,7 +947,7 @@ fn variant(event: &SessionEvent) -> &'static str {
     }
 }
 
-const VARIANTS: [&str; 51] = [
+const VARIANTS: [&str; 52] = [
     "Focus",
     "Pointed",
     "Change",
@@ -976,6 +983,7 @@ const VARIANTS: [&str; 51] = [
     "Job",
     "CarryOn",
     "Palette",
+    "ModelChanged",
     "TakenBack",
     "Forked",
     "Aside",

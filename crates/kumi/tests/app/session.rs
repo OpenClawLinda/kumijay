@@ -716,6 +716,57 @@ local_test!(model_reconfiguration_waits_for_running_answer_and_keeps_history, {
     assert_eq!(h.words(1).unwrap(), ["one", "two"]);
     h.session.close().await.unwrap();
 });
+// Every front end hears that the model changed, whoever chose it: as it changes, with an answer under way too, and once.
+local_test!(the_session_says_the_model_changed, {
+    use kumi_ai::{control::ModelController, providers::Effort};
+    let gate = Rc::new(tokio::sync::Notify::new());
+    let models = models::FakeModels::catalog();
+    let h = harness(
+        Some(Rc::new({
+            let gate = gate.clone();
+            move |_, _, _| {
+                let gate = gate.clone();
+                async move {
+                    gate.notified().await;
+                    Ok(complete())
+                }
+                .boxed_local()
+            }
+        })),
+        |o| o.models = Some(models.clone()),
+    );
+    let said = || {
+        let events = h.events.borrow();
+        let said = events.iter().filter_map(|event| match event {
+            SessionEvent::ModelChanged { model, effort, fast } => Some((model.clone(), *effort, *fast)),
+            _ => None,
+        });
+        said.collect::<Vec<_>>()
+    };
+    h.session.start().await.unwrap();
+    // Made again for something else (a new sign-in, other tools): the same model.
+    h.session.reconfigure().await.unwrap();
+    assert!(said().is_empty(), "{:?}", said());
+    let running = spawned(&h.session, "one");
+    settle().await;
+    let luna = Some("openai-codex/gpt-6-luna".to_string());
+    models.choose("openai-codex/gpt-6-luna").await.unwrap();
+    h.session.reconfigure().await.unwrap();
+    assert_eq!(said(), [(luna.clone(), None, false)], "said while the answer goes on");
+    h.session.reconfigure().await.unwrap();
+    assert_eq!(said().len(), 1, "once");
+    gate.notify_one();
+    running.await.unwrap().unwrap();
+    models.set_effort(Some(Effort::Low)).await.unwrap();
+    h.session.reconfigure().await.unwrap();
+    assert_eq!(said()[1..], [(luna, Some(Effort::Low), false)]);
+    let astra = Some("openai-codex/gpt-6-astra".to_string());
+    models.choose("openai-codex/gpt-6-astra").await.unwrap();
+    models.set_fast(true).await.unwrap();
+    h.session.reconfigure().await.unwrap();
+    assert_eq!(said()[2..], [(astra, Some(Effort::Low), true)]);
+    h.session.close().await.unwrap();
+});
 local_test!(actionable_errors_keep_kind_and_provider, {
     let h = harness(
         Some(Rc::new(|_, _, _| {

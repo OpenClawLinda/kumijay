@@ -9,7 +9,7 @@ use futures::FutureExt;
 use kumi_ai::{
     auth::{
         openai_codex::{login_codex_browser, login_codex_device, read_pi_codex_login, LoginOptions, OPENAI_CODEX},
-        store::{open_credential_store, valid_api_key, Credential, CredentialStore},
+        store::{open_credential_store, unsupported, valid_api_key, Credential, CredentialStore},
     },
     http::{default_fetch, Fetch, FetchInit},
     providers::{
@@ -247,6 +247,9 @@ pub async fn auth_status(config: &AppConfig, io: AuthIo) -> Result<(), RuntimeEr
             }
         };
         lines.push(format!("{} {status}", pad_end(provider.as_str(), 13)));
+    }
+    for name in unsupported(&store.list().await?) {
+        lines.push(format!("{} saved, but this Kumi doesn't support that sign-in, so it isn't used", pad_end(name, 13)));
     }
     for server in servers {
         if probe_local(&server, Transport { fetch: io.fetch.clone(), signal: None }).await {

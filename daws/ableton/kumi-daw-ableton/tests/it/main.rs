@@ -41,6 +41,7 @@ mod older_bridge;
 /// Kumi's words since a kit's pads fill in order, put back for the oracles' replays.
 #[path = "../support/pads_in_order.rs"]
 mod pads_in_order;
+mod panel_device;
 mod pin_persisted;
 mod pin_session_texts;
 mod pin_texts;

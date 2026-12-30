@@ -32,6 +32,7 @@ pub mod script;
 pub mod setup;
 pub mod snapshots;
 pub mod transport;
+pub mod ui;
 pub mod variations;
 pub mod wavetable;
 
@@ -59,7 +60,7 @@ pub const MCP_PROTOCOL: &str = "2025-11-25";
 /// The DAWs a host may ask it to work with.
 pub const DAWS: [DawId; 3] = [DawId::Ableton, DawId::Reaper, DawId::Renoise];
 
-const USAGE: &str = "usage: kumi serve --stdio --state-dir <folder> --kumi-home <folder> --daw <ableton|reaper|renoise>
+const USAGE: &str = "usage: kumi serve (--stdio | --ui) --state-dir <folder> --kumi-home <folder> --daw <ableton|reaper|renoise>
                   [--hermes-home <folder>] [--hermes-root <folder>]
                   [--library-root <folder>]... [--media-root <folder>]... [--tool <name>=<path>]...";
 
@@ -83,9 +84,18 @@ pub struct Args {
     pub tools: BTreeMap<String, PathBuf>,
 }
 
-/// The arguments after `serve`.
-pub fn parse(args: &[String]) -> Result<Args, String> {
-    let mut stdio = false;
+/// Which way `kumi serve` serves: MCP on stdio for a host, or the panel on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Served {
+    /// `--stdio`: MCP over stdin and stdout, for another agent's host.
+    Stdio,
+    /// `--ui`: the panel's server on 127.0.0.1, for the Max for Live device's page.
+    Ui,
+}
+
+/// The arguments after `serve`, and which way it was asked to serve.
+pub fn parse(args: &[String]) -> Result<(Args, Served), String> {
+    let (mut stdio, mut ui) = (false, false);
     let (mut state_dir, mut kumi_home, mut daw) = (None, None, None);
     let mut parsed = Args {
         state_dir: PathBuf::new(),
@@ -102,6 +112,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
         let mut value = |flag: &str| rest.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
         match arg.as_str() {
             "--stdio" => stdio = true,
+            "--ui" => ui = true,
             "--state-dir" => state_dir = Some(absolute("--state-dir", &value("--state-dir")?)?),
             "--kumi-home" => kumi_home = Some(absolute("--kumi-home", &value("--kumi-home")?)?),
             "--hermes-home" => parsed.hermes_home = Some(absolute("--hermes-home", &value("--hermes-home")?)?),
@@ -128,13 +139,16 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument \"{other}\"")),
         }
     }
-    if !stdio {
-        return Err("it serves on stdio only: --stdio".into());
+    if stdio && ui {
+        return Err("it serves one way at a time: --stdio or --ui".into());
+    }
+    if !stdio && !ui {
+        return Err("it serves MCP on stdio (--stdio) or the panel on this computer (--ui)".into());
     }
     parsed.state_dir = state_dir.ok_or("--state-dir is needed")?;
     parsed.kumi_home = kumi_home.ok_or("--kumi-home is needed")?;
     parsed.daw = daw.ok_or("--daw is needed")?;
-    Ok(parsed)
+    Ok((parsed, if ui { Served::Ui } else { Served::Stdio }))
 }
 
 fn absolute(flag: &str, path: &str) -> Result<PathBuf, String> {
@@ -215,8 +229,8 @@ pub fn main(args: &[String]) -> i32 {
     // Before anything starts a program.
     #[cfg(unix)]
     close_inherited_on_exec();
-    let args = match parse(args) {
-        Ok(args) => args,
+    let (args, served) = match parse(args) {
+        Ok(parsed) => parsed,
         Err(why) => {
             say(&format!("kumi serve: {why}\n{USAGE}"));
             return 2;
@@ -231,6 +245,13 @@ pub fn main(args: &[String]) -> i32 {
             return 1;
         }
     };
+    // The panel's server is built and tested (`serve::ui`), but it drives a session with the producer's own model and
+    // sign-in, and this runtime reads neither on purpose (the note at the top of this file). Where that session comes
+    // from is a decision above this code, so `--ui` says so plainly instead of serving a session it hasn't got.
+    if served == Served::Ui {
+        say("kumi serve --ui: the panel's server needs the producer's own session (their model and sign-in), which this runtime never reads. Start it from the app instead; serve::ui is what it starts.");
+        return 2;
+    }
     let env = environment(&args, kumi_types::system::process_env());
     let local = tokio::task::LocalSet::new();
     let code = local.block_on(&runtime, async move {
@@ -278,7 +299,7 @@ mod tests {
     fn serve_takes_its_folders_daw_roots_and_programs() {
         let (state, kumi_home, root, media, ffmpeg) =
             (home() + "/state", home() + "/home", home() + "/Samples", home() + "/media", home() + "/ffmpeg");
-        let parsed = parse(&args(&[
+        let (parsed, served) = parse(&args(&[
             "--stdio",
             "--state-dir",
             &state,
@@ -296,6 +317,7 @@ mod tests {
             &format!("ffmpeg={ffmpeg}"),
         ]))
         .unwrap();
+        assert_eq!(served, Served::Stdio);
         assert_eq!((parsed.state_dir, parsed.kumi_home, parsed.daw), (PathBuf::from(state), PathBuf::from(kumi_home), DawId::Renoise));
         assert_eq!(parsed.library_roots, [PathBuf::from(root)], "a root given twice is one root");
         assert_eq!(parsed.media_roots, [PathBuf::from(media)]);
@@ -307,6 +329,11 @@ mod tests {
         let (state, kumi_home) = (home() + "/state", home() + "/home");
         let refused = |words: &[&str]| parse(&args(words)).unwrap_err();
         assert!(refused(&["--state-dir", &state, "--kumi-home", &kumi_home, "--daw", "reaper"]).contains("--stdio"));
+        // One way at a time, and the panel's way is a way.
+        assert!(refused(&["--stdio", "--ui", "--state-dir", &state, "--kumi-home", &kumi_home, "--daw", "reaper"])
+            .contains("one way at a time"));
+        let (_, served) = parse(&args(&["--ui", "--state-dir", &state, "--kumi-home", &kumi_home, "--daw", "ableton"])).unwrap();
+        assert_eq!(served, Served::Ui);
         assert!(refused(&["--stdio", "--state-dir", "state", "--kumi-home", &kumi_home, "--daw", "reaper"]).contains("whole path"));
         assert!(refused(&["--stdio", "--state-dir", &state, "--kumi-home", &kumi_home, "--daw", "soundcraft"])
             .contains("ableton, reaper or renoise"));
@@ -341,7 +368,8 @@ mod tests {
     fn the_runtime_reads_its_own_kumi_home_never_checks_for_updates_fetches_no_model_and_holds_no_model_key() {
         let parsed =
             parse(&args(&["--stdio", "--state-dir", &(home() + "/state"), "--kumi-home", &(home() + "/home"), "--daw", "ableton"]))
-                .unwrap();
+                .unwrap()
+                .0;
         let given = Env::from([
             ("KUMI_HOME".into(), "/elsewhere".into()),
             ("OPENAI_API_KEY".into(), "sk-test".into()),

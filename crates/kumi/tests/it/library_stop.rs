@@ -4,7 +4,14 @@ mod fixture;
 use fixture::Studio;
 use kumi_common::abort::Signal;
 use kumi_library::learn::{learn, LearnOptions, LearnPhase};
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
 
 #[tokio::test]
 async fn a_stop_doesnt_wait_for_the_measurement_under_way() {
@@ -20,19 +27,33 @@ async fn a_stop_doesnt_wait_for_the_measurement_under_way() {
     let signal = Signal::new();
     let stop = signal.clone();
     let mut options = LearnOptions::new(studio.plan(1), signal);
+    // The stop waits for the worker, not for a clock: the worker says it's running by writing its pid, and a stop
+    // given before it has is one that leaves nothing to end (and nothing to read at the end of this test).
+    let stopped: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+    let given = stopped.clone();
+    let waiting = Arc::new(AtomicBool::new(false));
+    let pid_file = said.clone();
     options.on_progress = Some(Rc::new(move |progress| {
-        if progress.phase == LearnPhase::Sounds {
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(300));
-                stop.cancel();
-            });
+        if progress.phase != LearnPhase::Sounds || waiting.swap(true, Ordering::SeqCst) {
+            return;
         }
+        let (stop, pid_file, given) = (stop.clone(), pid_file.clone(), given.clone());
+        std::thread::spawn(move || {
+            // Its pid, not just its file: the shell makes the file a moment before it writes into it, and a stop
+            // landing in between would leave nothing for the end of this test to read.
+            let until = Instant::now() + Duration::from_secs(60);
+            let said_pid = |file: &std::path::Path| std::fs::read_to_string(file).is_ok_and(|said| !said.trim().is_empty());
+            while !said_pid(&pid_file) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            *given.lock().unwrap() = Some(Instant::now());
+            stop.cancel();
+        });
     }));
-    let started = std::time::Instant::now();
     assert!(learn(options).await.unwrap_err().is_aborted());
-    // Not the pool's 90 s timeout: the measurement is left, and its worker ended.
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    let given = stopped.lock().unwrap().expect("the worker started, and the stop was given once it had");
+    // Not the pool's 90 s timeout: from the stop, the measurement is left, and its worker ended.
+    assert!(given.elapsed() < Duration::from_secs(10), "{:?}", given.elapsed());
     let pid: libc::pid_t = std::fs::read_to_string(&said).unwrap().trim().parse().unwrap();
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "the worker is gone");
 }

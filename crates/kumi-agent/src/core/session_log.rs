@@ -417,7 +417,7 @@ fn now() -> i64 {
 }
 
 /// Whether an event is part of the conversation's story. How things are now (FOCUS, the transport, the link, the
-/// library and music being learned, what a tool is doing this second, the palette shown) is read afresh by a
+/// library and music being learned, what a tool is doing this second, the palette shown, the model chosen) is read afresh by a
 /// conversation taken up; so is the account of the conversation a session gives when it takes one up, the log being
 /// that conversation itself; what the screen only offers (a Set's question, a request to send again) isn't history; nor
 /// is a side question's answer, which never enters the conversation, or what a /slots check or a sign-in says as it
@@ -437,6 +437,7 @@ fn told(event: &SessionEvent) -> bool {
         | SessionEvent::Transport { .. }
         | SessionEvent::Watching { .. }
         | SessionEvent::Palette { .. }
+        | SessionEvent::ModelChanged { .. }
         | SessionEvent::Aside { .. }
         | SessionEvent::SlotsProgress { .. }
         | SessionEvent::SignIn { .. }

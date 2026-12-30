@@ -577,6 +577,18 @@ case!(print_answers_one_request_and_ends, async {
     let ends: Vec<&Value> = events.iter().filter(|e| e["type"] == "turn-complete").map(|e| &e["result"]["stopReason"]).collect();
     assert_eq!(ends, [&json!("completed")]);
 });
+// With no model chosen Kumi takes the first there is, and says which: every front end hears it (`kumi -p --json` prints it).
+case!(the_model_kumi_chooses_itself_is_said, async {
+    let f = Fixture::new(false);
+    let url = model_server(&["Done."]).await;
+    f.settings(json!({"modelServers": [{"name": "Tiny Server", "baseURL": url}], "updateCheck": false, "modelCatalog": false,
+        "libraryFolders": []}));
+    let ask = run(f.io(&["-p", "hello", "--inference-only", "--json"]), unused_factory());
+    assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(30), ask).await.expect("kumi -p ends"), 0, "{}", f.err.0.borrow());
+    let events: Vec<Value> = f.output().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let said: Vec<&Value> = events.iter().filter(|e| e["type"] == "model-changed").collect();
+    assert_eq!(said, [&json!({"type": "model-changed", "model": "tiny-server/tiny", "fast": false})], "{events:?}");
+});
 case!(print_says_what_went_wrong_and_how_to_use_it, async {
     let f = Fixture::new(false);
     f.settings(json!({"model": "anthropic/claude-sonnet-5-5", "updateCheck": false, "modelCatalog": false, "libraryFolders": []}));
@@ -616,4 +628,236 @@ case!(print_answers_through_a_daws_bridge_too, async {
     assert_eq!(code, 0, "stdout: {}; stderr: {}", f.output(), f.err.0.borrow());
     assert!(made.get(), "the DAW's integration was made");
     assert_eq!(f.output(), "Done: the kick is 2 dB louder.\n");
+});
+
+/// The panel's two devices, in the order Kumi names them.
+const PANEL_DEVICES: [&str; 2] = ["Kumi Panel", "Kumi Panel Strip"];
+
+/// Every page address in a device's file, its window's boxes among them.
+fn page_addresses(bytes: &[u8]) -> Vec<url::Url> {
+    fn texts(patcher: &serde_json::Value, found: &mut Vec<String>) {
+        for item in patcher["boxes"].as_array().into_iter().flatten().map(|item| &item["box"]) {
+            found.extend(item["text"].as_str().map(str::to_string));
+            texts(&item["patcher"], found);
+        }
+    }
+    let device = kumi_daw_ableton::devices::amxd::decode_amxd(bytes).expect("Live reads a device Kumi built");
+    assert_eq!(device.kind, kumi_daw_ableton::devices::amxd::DeviceType::AudioEffect);
+    let mut found = Vec::new();
+    texts(&device.patcher["patcher"], &mut found);
+    found
+        .iter()
+        .flat_map(|text| text.split(' '))
+        .filter(|word| word.starts_with("file:"))
+        .map(|word| url::Url::parse(word).unwrap())
+        .collect()
+}
+
+/// A computer Live has been opened on: its own record of where the producer's User Library is, as Live writes it when it
+/// starts. The folder in that library Kumi's devices go in.
+fn with_user_library(f: &mut Fixture) -> std::path::PathBuf {
+    let home = f.folder.path().to_path_buf();
+    let (prefs, key) = if cfg!(windows) {
+        (home.join("AppData/Roaming/Ableton/Live 12.4.15/Preferences"), "APPDATA")
+    } else {
+        (home.join("Library/Preferences/Ableton/Live 12.4.15"), "HOME")
+    };
+    f.env.insert("HOME".into(), home.display().to_string());
+    let roaming = if cfg!(windows) { home.join("AppData/Roaming") } else { home.clone() };
+    f.env.insert(key.into(), roaming.display().to_string());
+    std::fs::create_dir_all(&prefs).unwrap();
+    std::fs::write(
+        prefs.join("Library.cfg"),
+        format!(
+            r#"<?xml version="1.0"?><Ableton><ContentLibrary><UserLibrary><LibraryProject Id="0"><ProjectName Value="User Library" /><ProjectPath Value="{}" /></LibraryProject></UserLibrary></ContentLibrary></Ableton>"#,
+            home.display()
+        ),
+    )
+    .unwrap();
+    home.join("User Library").join("Kumi").join("Audio Effects")
+}
+
+/// What is in a folder, by name.
+fn files_in(folder: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let entries = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap());
+    entries.map(|entry| (entry.file_name().into_string().unwrap(), std::fs::read(entry.path()).unwrap())).collect()
+}
+
+// The devices can be opened in Live before Kumi has ever served the panel: its page is there from the start, and waits.
+case!(making_the_panels_devices_leaves_the_page_they_read, async {
+    let f = Fixture::new(false);
+    let page = f.folder.path().join("panel.html");
+    assert_eq!(run(f.io(&["panel", "device"]), unused_factory()).await, 0, "stderr: {}", f.err.0.borrow());
+    let said = std::fs::read_to_string(&page).expect("the page the devices read");
+    assert!(said.contains("Waiting for Kumi"), "{said}");
+    let beside = std::fs::read_dir(f.folder.path())
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().contains("panel.html"));
+    assert_eq!(beside.count(), 1, "and nothing half written beside it");
+    // The page of a Kumi that serves the panel now is that Kumi's: made again, the devices leave it as it is. One holds
+    // the panel's lock for as long as it runs.
+    let lock = std::fs::File::create(f.folder.path().join(kumi::serve::ui::PANEL_LOCK)).unwrap();
+    lock.try_lock().unwrap();
+    std::fs::write(&page, "a running Kumi's page").unwrap();
+    assert_eq!(run(f.io(&["panel", "device"]), unused_factory()).await, 0);
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), "a running Kumi's page");
+    lock.unlock().unwrap();
+    // An older one holds none, but is there: it answers on the port it wrote, or at least takes the call.
+    let older = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = serde_json::json!({"version": 1, "port": older.local_addr().unwrap().port()});
+    std::fs::write(f.folder.path().join("ui.json"), endpoint.to_string()).unwrap();
+    assert_eq!(run(f.io(&["panel", "device"]), unused_factory()).await, 0);
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), "a running Kumi's page");
+    // Killed, it leaves a page that sends the device to a port nobody is on: the waiting page takes its place.
+    drop(older);
+    assert_eq!(run(f.io(&["panel", "device"]), unused_factory()).await, 0);
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), said);
+});
+
+case!(the_panels_two_devices_are_built_where_kumi_keeps_them_and_it_says_how_to_put_them_in_live, async {
+    let f = Fixture::new(false);
+    assert_eq!(run(f.io(&["panel", "device"]), unused_factory()).await, 0, "stderr: {}", f.err.0.borrow());
+    let folder = f.folder.path().join("devices");
+    assert_eq!(
+        f.output(),
+        format!(
+            "Kumi's devices for Live are in {}:\n  \
+             Kumi Panel: its Open Kumi button shows the panel in a window of its own.\n  \
+             Kumi Panel Strip: shows the panel on the device itself, in less room.\n\
+             Kumi Panel is now the window; the panel on the device itself, which had that name, is now Kumi Panel Strip.\n\
+             Only one panel can be connected at a time, so use one of them.\n\
+             Run this with --install to put them in your User Library's Kumi/Audio Effects folder, where Live's Browser lists them.\n",
+            folder.display()
+        )
+    );
+    let built = files_in(&folder);
+    assert_eq!(
+        built.keys().collect::<Vec<_>>(),
+        ["Kumi Panel Strip.amxd", "Kumi Panel.amxd"],
+        "both, and nothing half-written beside them"
+    );
+    // Each opens this home's page, the one `kumi --panel` writes while it serves: the window's when it loads and on Reload.
+    let page = f.folder.path().join("panel.html");
+    let opened = |name: &str| page_addresses(&built[name]).iter().map(|address| address.to_file_path().unwrap()).collect::<Vec<_>>();
+    assert_eq!(opened("Kumi Panel.amxd"), [page.clone(), page.clone()]);
+    assert_eq!(opened("Kumi Panel Strip.amxd"), [page]);
+    // Built again, they are already the ones Kumi makes, and it says so rather than pretending to have written them.
+    f.out.0.borrow_mut().clear();
+    assert_eq!(run(f.io(&["panel", "device"]), unused_factory()).await, 0);
+    assert_eq!(f.output().matches(" (already the one Kumi makes).\n").count(), 2, "{}", f.output());
+    assert_eq!(files_in(&folder), built);
+});
+
+case!(installing_the_panels_devices_puts_both_where_live_lists_the_producers_own_and_touches_nothing_else, async {
+    let mut f = Fixture::new(false);
+    let library = with_user_library(&mut f);
+    assert_eq!(kumi_daw_ableton::panel_device::library_folder(), "Kumi/Audio Effects", "with Kumi Ears and the devices Kumi builds");
+    // What is there already: the Kumi Panel an older Kumi put there, a test device, and one of the producer's own.
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(library.join("Kumi Panel.amxd"), "the panel device of an older Kumi").unwrap();
+    std::fs::write(library.join("Kumi Panel Test C.amxd"), "a test device").unwrap();
+    std::fs::write(library.join("My Echo.amxd"), "the producer's own").unwrap();
+    assert_eq!(run(f.io(&["panel", "device", "--install"]), unused_factory()).await, 0, "stderr: {}", f.err.0.borrow());
+    let said = f.output();
+    assert!(said.contains(&format!("\nKumi put Kumi Panel and Kumi Panel Strip in your User Library: {}.\n", library.display())), "{said}");
+    assert!(said.contains("Only one panel can be connected at a time"), "{said}");
+    assert!(said.contains("under User Library → Kumi → Audio Effects"), "{said}");
+    assert!(!said.contains("Run this with --install"), "{said}");
+    // What it put there is what it built, over the older one; the rest is as it was.
+    let (installed, built) = (files_in(&library), files_in(&f.folder.path().join("devices")));
+    assert_eq!(
+        installed.keys().collect::<Vec<_>>(),
+        ["Kumi Panel Strip.amxd", "Kumi Panel Test C.amxd", "Kumi Panel.amxd", "My Echo.amxd"]
+    );
+    for name in PANEL_DEVICES.map(|name| format!("{name}.amxd")) {
+        assert_eq!(installed[&name], built[&name], "{name}");
+    }
+    assert_eq!(installed["Kumi Panel Test C.amxd"], b"a test device");
+    assert_eq!(installed["My Echo.amxd"], b"the producer's own");
+    // Again: both are there. Then with one gone: it alone is put back.
+    f.out.0.borrow_mut().clear();
+    assert_eq!(run(f.io(&["panel", "device", "--install"]), unused_factory()).await, 0);
+    assert!(
+        f.output().contains(&format!("\nKumi already had Kumi Panel and Kumi Panel Strip in your User Library: {}.\n", library.display())),
+        "{}",
+        f.output()
+    );
+    std::fs::remove_file(library.join("Kumi Panel Strip.amxd")).unwrap();
+    f.out.0.borrow_mut().clear();
+    assert_eq!(run(f.io(&["panel", "device", "--install"]), unused_factory()).await, 0);
+    let expected = format!("\nKumi put Kumi Panel Strip in your User Library: {}. It already had Kumi Panel there.\n", library.display());
+    assert!(f.output().contains(&expected), "{}", f.output());
+    assert_eq!(files_in(&library), installed);
+});
+
+/// Puts a folder where a device's file would go, so that file can't be written, and the others can.
+fn block(folder: &std::path::Path, device: &str) {
+    std::fs::create_dir_all(folder.join(format!("{device}.amxd")).join("in the way")).unwrap();
+}
+
+/// The files in a folder, by name; what stands in the way of one isn't a file.
+fn file_names(folder: &std::path::Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap());
+    let mut names: Vec<String> =
+        entries.filter(|entry| entry.path().is_file()).map(|entry| entry.file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+case!(a_device_that_cannot_be_put_in_the_user_library_is_said_with_what_was_and_fails, async {
+    for (blocked, other) in [("Kumi Panel Strip", "Kumi Panel"), ("Kumi Panel", "Kumi Panel Strip")] {
+        let mut f = Fixture::new(false);
+        let library = with_user_library(&mut f);
+        block(&library, blocked);
+        // The first time the other is put there; the second it is already. Neither time does it say the blocked one was.
+        for became in ["put there", "already there"] {
+            f.out.0.borrow_mut().clear();
+            f.err.0.borrow_mut().clear();
+            assert_eq!(run(f.io(&["panel", "device", "--install"]), unused_factory()).await, 1, "{blocked}, stdout: {}", f.output());
+            let said = f.err.0.borrow().clone();
+            assert!(
+                said.contains(&format!("Kumi couldn't put both devices in your User Library ({}). Kumi Panel: ", library.display())),
+                "{said}"
+            );
+            assert!(said.contains(&format!(" {other}: {became}.")), "{said}");
+            assert!(said.contains(&format!(" {blocked}: not put there: ")), "{said}");
+            // Kumi's own folder has both, and it says so; nothing on the screen says the library does.
+            assert!(f.output().starts_with("Kumi's devices for Live are in "), "{}", f.output());
+            assert!(!f.output().contains("in your User Library: ") && !f.output().contains("In Live's Browser they're"), "{}", f.output());
+            assert_eq!(file_names(&library), [format!("{other}.amxd")], "nothing half-written is left beside it");
+        }
+        assert_eq!(files_in(&f.folder.path().join("devices")).len(), 2);
+    }
+});
+
+case!(a_device_that_cannot_be_built_in_kumis_folder_is_said_with_what_was_and_goes_no_further, async {
+    let mut f = Fixture::new(false);
+    let library = with_user_library(&mut f);
+    let folder = f.folder.path().join("devices");
+    block(&folder, "Kumi Panel Strip");
+    for (args, library_said) in [(&["panel", "device"][..], false), (&["panel", "device", "--install"], true)] {
+        f.err.0.borrow_mut().clear();
+        assert_eq!(run(f.io(args), unused_factory()).await, 1, "stdout: {}", f.output());
+        let said = f.err.0.borrow().clone();
+        assert!(said.contains(&format!("Kumi couldn't put both devices in its own folder ({}). Kumi Panel: ", folder.display())), "{said}");
+        assert!(said.contains(" Kumi Panel Strip: not put there: "), "{said}");
+        assert_eq!(said.contains("Nothing was put in your User Library."), library_said, "{said}");
+        assert_eq!(f.output(), "", "nothing says the devices are there");
+        assert_eq!(file_names(&folder), ["Kumi Panel.amxd"]);
+        assert!(!library.exists(), "nothing was put in the library");
+    }
+});
+
+case!(with_no_user_library_the_panels_devices_stay_put_and_the_way_to_put_them_there_is_said, async {
+    let mut f = Fixture::new(false);
+    // A computer Live has never started on: no Library.cfg names a User Library, and Kumi must not guess one.
+    f.env.insert("HOME".into(), f.folder.path().join("home").display().to_string());
+    f.env.insert("APPDATA".into(), f.folder.path().join("home").display().to_string());
+    assert_eq!(run(f.io(&["panel", "device", "--install"]), unused_factory()).await, 0, "stderr: {}", f.err.0.borrow());
+    let folder = f.folder.path().join("devices");
+    assert!(!f.folder.path().join("User Library").exists(), "nothing was guessed into a User Library");
+    assert!(f.output().starts_with(&format!("Kumi's devices for Live are in {}:\n", folder.display())), "{}", f.output());
+    assert!(f.output().contains("Kumi couldn't find Live's User Library on this computer"), "{}", f.output());
+    assert!(f.output().contains("Copy them into your User Library's Kumi/Audio Effects folder"), "{}", f.output());
+    assert_eq!(files_in(&folder).len(), 2);
 });

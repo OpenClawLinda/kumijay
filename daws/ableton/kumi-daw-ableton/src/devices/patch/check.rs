@@ -87,7 +87,8 @@ const MAX_HOPS: usize = 24;
 const TOUCH: f64 = 3.0;
 /// A name written like a reversed domain: com.example.sync, org.example.clock.
 static REVERSED_DOMAIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z]{2,6}\.[A-Za-z0-9-]+\.[A-Za-z0-9_.-]+$").unwrap());
-/// Boxes Max draws behind others on purpose: a cord or a box over one is fine.
+/// Boxes Max draws behind others on purpose: a cord or a box over one is fine. A `jweb` (the browser of Kumi's panel) is
+/// content, not a backdrop: it takes a size of its own, so it is laid out and checked like any other box.
 const BACKDROPS: [&str; 3] = ["panel", "fpic", "live.line"];
 /// Max's Live objects that are parameters unless turned off: on a device's face, Kumi makes them only from controls.
 pub(super) const LIVE_PARAMETERS: [&str; 9] =

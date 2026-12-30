@@ -60,6 +60,7 @@ impl TuiApp {
                 | SessionEvent::Focus { .. }
                 | SessionEvent::Pointed { .. }
                 | SessionEvent::CatchUp { .. }
+                | SessionEvent::ModelChanged { .. }
         );
         match event {
             SessionEvent::Kernel(KernelEvent::Retry { reason, wait_ms, wait, cause, proxy_down }) => {
@@ -572,6 +573,8 @@ impl TuiApp {
                 }
                 self.follow_lines();
             }
+            // The header names the model as it's read when drawn, and what chose it has said so.
+            SessionEvent::ModelChanged { .. } => {}
             SessionEvent::Watching { on } => self.0.state.borrow_mut().watching = on,
             SessionEvent::Heard(heard) => self.insert_before(Entry::Heard {
                 file: self.clean(&heard.file, 120),

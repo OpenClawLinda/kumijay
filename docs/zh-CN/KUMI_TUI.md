@@ -76,6 +76,8 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | `kumi login` | 登录：询问使用 ChatGPT 还是 API 密钥 |
 | `kumi login <provider>` | 登录 `openai-codex`（ChatGPT；没有浏览器时加 `--device`，通过 SSH 时默认如此；要用浏览器则加 `--browser`），或用 API 密钥登录 `anthropic`、`openai`、`opencode` 或 `opencode-go` |
 | `kumi logout <provider>` | 移除 Kumi 在该提供方的登录 |
+| `kumi --panel` | 不用全屏应用，把 Kumi 的面板提供给本机：它打开你的会话，把面板的位置写入 Kumi 文件夹中的 `ui.json` 和 `panel.html`（Live 中的设备打开的是 `panel.html`），并一直提供到按 ctrl+c。在 Kumi 内部，`/panel` 对你已经打开的会话做同样的事。同一时间只能有一个 Kumi 提供面板：第二个会说明面板已经打开，以及如何关闭它。面板右上角的按钮显示当前模型，也可以更换模型（在设备中也一样）：它列出你已登录的服务的模型，以及本机上正在运行的模型服务器的模型。如果服务说明了哪些模型较旧，这些模型收在 **Show older models** 后面。你的下一条消息会发给所选的模型，对话继续进行，Kumi 下次启动时也使用这个模型。如果切换失败，面板会说明原因，并保留原来的模型。模型思考的深度仍在 Kumi 自己的界面中用 `/effort` 设置。如果你没有登录任何服务，面板会显示登录用的命令：在终端中输入它，然后按 **I’ve signed in** |
+| `kumi panel device [--install]` | 在 Kumi 文件夹的 `devices` 中生成两个在 Live 中显示面板的 Max for Live 设备：**Kumi Panel** 用 **Open Kumi** 按钮在单独的窗口中打开面板，**Kumi Panel Strip** 在设备本身上显示面板，空间较小。`--install` 还会把它们放进你的用户库，位于 Kumi → Audio Effects，并替换同名的旧设备。需要 Max for Live；只有在 `kumi --panel` 或 `/panel` 提供面板时才会显示面板。同一时间只能连接一个面板，所以只用其中一个。设备可以在 Kumi 提供面板之前就放好：它会显示 **Waiting for Kumi** 并自动连接，Kumi 重新启动后也会这样重新连接。如果 Kumi 停止，还没发送的消息会留在输入框中，Kumi 还没开始回答的消息也会连同文件回到输入框。按下 **Open the panel again** 会清空输入框，所以请先复制要保留的内容。第二个面板会显示 **Kumi's panel is already open**，并在第一个关闭后自动连接。如果面板没有恢复，请按 Kumi Panel 上的 **Reload**，或者删除 Kumi Panel Strip 再重新添加。选择文件的窗口可能会让 Live 崩溃，所以 **Attach** 在这两个设备中都是关闭的：要发送文件，请在终端中不带 `--panel` 运行 Kumi，再把文件拖进去。|
 | `kumi login mirelo`、`kumi logout mirelo` | 通过隐藏密钥输入明确同意 Mirelo 付费使用，或删除已保存密钥并撤回同意。环境变量中已有密钥也仍需确认。仅用于音频，不改变对话模型 |
 | `kumi model [<provider>/<model>]` | 显示或选择模型，也可以是你电脑上的模型（`ollama/<model>`） |
 | `kumi auth` | 哪些提供方可用、当前模型以及登录文件（从不显示机密信息） |
@@ -112,6 +114,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | `/fast` | 当提供方在列表中提供时，开启模型的更快档位（ChatGPT 的“Fast”：回答更快，用量也更多）；再次输入 `/fast` 关闭。模型名旁会显示“· fast” |
 | `/willington` | 开启或关闭 [Willington](WILLINGTON_INTEGRATION.md)。在支持的构建上请求机架绑定；片段 Follow Actions 和原生编辑还要求通过匹配实际库的自测。原生编辑仅支持 b5 macOS ARM64。启用前保持关闭；桥接包含 Willington 时可用。 |
 | `/login`、`/logout` | 登录（在浏览器中或用代码登录 ChatGPT，或输入只显示为圆点的 API 密钥）或退出登录 |
+| `/panel` | 把你已打开的 Kumi 提供给本机上的面板（仅 `127.0.0.1`），并说明面板设备打开哪个页面（Kumi 文件夹中的 `panel.html`；地址本身含有密钥，所以不显示）。`/panel stop` 结束它；提供过程中再次运行，它会给出同样的说明。在 Live 中显示它的设备由 `kumi panel device` 生成 |
 | `/loop <what to reach>` | 按判定的轮次工作：一次修改，听修改前后，只有目标项变好、其他方面没变差才保留，然后下一个目标。所有项目达成、修改不再有帮助，或到 16 轮或 45 分钟时停止；按 Esc 或 `/loop stop` 也会停止。要匹配某个声音（“让我的 pad 听起来像 ~/ref.wav”）时改为旋钮搜索：单独输入 `/loop` 继续已暂停的搜索，`/loop stop` 结束它 |
 | `/goal <what to reach>` | 跨多个回合坚持一个目标，每个回合后检查（测量过时看判定的数值），直到达成、受阻、停滞（连续三个回合没有更接近）或用完预算。`/goal` 显示它；`/goal resume`（用完的部分换上新的预算）、`/goal edit <words>`、`/goal new: <words>`（替换未完成的目标）、`/goal pause`（或 Esc）、`/goal clear`（没有未完成的目标时，结束暂停中的声音匹配搜索） |
 | `/slots` | 显示每项聆听工作（分轨、扒谱、聆听、嵌入）由哪个模型负责，并用平常的话替换：`/slots listening gemini`、`/slots listening off`、`/slots listening <base URL>#<model>`、`/slots embeddings <.onnx 文件或 https 链接>`。新模型会先测试；`/slots back <job>` 撤回替换 |

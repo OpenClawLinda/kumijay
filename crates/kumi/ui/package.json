@@ -1,0 +1,16 @@
+{
+  "name": "kumi-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Kumi's panel: the page `kumi serve --ui` serves, and the face of the jweb device.",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}

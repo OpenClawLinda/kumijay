@@ -1245,6 +1245,16 @@ pub enum SessionEvent {
     Notice {
         message: String,
     },
+    /// The model the next message goes to is another one, or is asked another way (`effort`; `fast`: its faster tier), whoever
+    /// chose it: a screen, the panel, or Kumi with none chosen (`model` None: none now). An answer under way ends with the
+    /// one it began with. `SessionHandle::models` says the rest of it by then.
+    ModelChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<kumi_ai::providers::Effort>,
+        fast: bool,
+    },
     /// `kind` and `provider` say what failed and where, so an app can offer the fix (sign in, choose a model).
     Error {
         message: String,

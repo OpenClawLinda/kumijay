@@ -16,6 +16,7 @@ use kumi_agent::core::{
     threaded::{Build, Built, Starting, Threaded},
 };
 use kumi_agent::gone_words;
+use kumi_ai::auth::store;
 #[cfg(test)]
 use kumi_daw::provider::WatchWords;
 use kumi_daw::setup::SetupSession;
@@ -167,6 +168,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
     }
     let mode = if bridge_config.is_some() { "live" } else { "inference-only" };
     add_credentials(&inference, secrets).await;
+    let unsupported = store::unsupported_notice(&store::open_credential_store(&inference.auth_file)).await;
     let settings_file = load_settings_file(&io.env)?;
     let settings = read_settings(&settings_file);
     let away = AwaySettings {
@@ -350,9 +352,14 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
         (bridge, database) => bridge.or(database),
     };
     // An older credential file that couldn't be made readable only by the producer (Windows), said once.
-    let notice = match (notice, kumi_ai::auth::store::unprotected_notice()) {
+    let notice = match (notice, store::unprotected_notice()) {
         (Some(notice), Some(credentials)) => Some(format!("{notice} {credentials}")),
         (notice, credentials) => notice.or(credentials),
+    };
+    // A sign-in another Kumi saved that this one can't use: said, so it's no surprise that Kumi isn't signed in.
+    let notice = match (notice, unsupported) {
+        (Some(notice), Some(unsupported)) => Some(format!("{notice} {unsupported}")),
+        (notice, unsupported) => notice.or(unsupported),
     };
     let notice = match (notice, resume_notice) {
         (Some(notice), Some(resume)) => Some(format!("{notice} {resume}")),
@@ -458,6 +465,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
         Rc::new(front)
     } else if full_screen {
         let mut options = TuiOptions::new(session.clone(), io.input.clone(), io.out.clone(), mode);
+        options.panel_server = Some(crate::panel::serving(session.clone(), io.env.clone()));
         // What the terminal said of itself, asked once as the screen starts: its answers come before what its environment
         // says of it, which stays the fallback. It's given back as it was now, before the screen takes it (and notes how
         // to leave it).

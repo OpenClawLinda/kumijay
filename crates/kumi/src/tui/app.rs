@@ -105,6 +105,20 @@ pub struct MapMoves {
     pub load: Rc<dyn Fn() -> super::map::Moves>,
     pub save: Rc<dyn Fn(&super::map::Moves)>,
 }
+/// Serving this session to the panel in the producer's DAW: `/panel` starts it, `/panel stop` ends it. None where this
+/// front end can't serve one (a test's, plain mode's).
+#[derive(Clone)]
+pub struct PanelControl {
+    /// Starts serving, and says where the panel is to look; or why it couldn't.
+    pub start: Rc<dyn Fn() -> futures::future::LocalBoxFuture<'static, Result<String, RuntimeError>>>,
+    /// Stops serving. False when it wasn't.
+    pub stop: Rc<dyn Fn() -> bool>,
+    /// Where the panel is to look, while it's serving.
+    pub serving: Rc<dyn Fn() -> Option<String>>,
+    /// Every event this screen hears, so the panel hears it too: the session has one listener, and it is the screen's.
+    pub heard: Rc<dyn Fn(&SessionEvent)>,
+}
+
 pub struct TuiOptions {
     /// The session, which the app reaches only through its protocol.
     pub session: Rc<dyn SessionHandle>,
@@ -126,6 +140,8 @@ pub struct TuiOptions {
     pub tabs: Vec<Rc<dyn Tab>>,
     pub panel_tab: Option<PanelTab>,
     pub updates: Option<UpdateControl>,
+    /// Serving this session to the panel in the producer's DAW (`/panel`).
+    pub panel_server: Option<PanelControl>,
     /// /daw <name>: Kumi closes and opens again with that DAW. None where Live is the only DAW here.
     pub switch_daw: Option<Rc<dyn Fn(kumi_types::daw::DawId)>>,
     /// Kumi follows the producer to a DAW they opened ([`Terminal::follow_daw`]): it closes and opens again with it.
@@ -256,6 +272,7 @@ impl TuiOptions {
             icons: None,
             tabs: vec![],
             panel_tab: None,
+            panel_server: None,
             updates: None,
             switch_daw: None,
             follow_daw: None,
@@ -1075,11 +1092,12 @@ impl TuiApp {
                 options.frame_ms.unwrap_or(16.),
                 options.animation_ms.unwrap_or(super::scheduler::ANIMATION_MS),
             );
-            // What the session says between its replies (an aside's words) comes in as its other events do.
+            // What the session says through its handle (between its replies, an aside's words; all it says, on a thread of
+            // its own) comes in as its other events do, so a panel being served hears it too.
             let listener = weak.clone();
             options.session.listen(Rc::new(move |event| {
                 if let Some(a) = listener.upgrade() {
-                    TuiApp(a).event(event);
+                    TuiApp(a).handle_event(event);
                 }
             }));
             let (keymap, keys_said) = match &options.keys {
@@ -1179,6 +1197,7 @@ impl TuiApp {
                 updates: options.updates.is_some(),
                 switch_daw: options.switch_daw.is_some(),
                 willington: self.willington().is_some(),
+                panel: options.panel_server.is_some(),
             },
             mouse: options.mouse,
             copy_on_select: self.0.preferences.get().copy_on_select,
@@ -1306,6 +1325,11 @@ impl TuiApp {
                 return self.done();
             }
             state.closing = true;
+            // A panel served from here goes with the screen: a producer who quits Kumi leaves no endpoint file naming
+            // a port nobody is on, and no token of this run's on disk.
+            if let Some(control) = &self.0.options.panel_server {
+                (control.stop)();
+            }
             state.details_files.clear();
             state.suppress = true;
             state.stream.discard();
@@ -1532,6 +1556,11 @@ impl Terminal for TuiApp {
         self.done()
     }
     fn handle_event(&self, event: SessionEvent) {
+        // The panel, while one is served, hears what the screen hears. Everything the session says comes through here,
+        // once, whichever way it came.
+        if let Some(control) = &self.0.options.panel_server {
+            (control.heard)(&event);
+        }
         self.event(event);
     }
     fn offer_update(&self, latest: &str) {

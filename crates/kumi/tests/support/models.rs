@@ -34,6 +34,10 @@ pub struct FakeModels {
     pub looked: std::cell::Cell<usize>,
     /// Providers whose lists come only once they're read (a local server's): their models' windows aren't known until.
     pub unread: RefCell<HashSet<String>>,
+    /// Providers whose lists wait until a test lets them come.
+    pub held: RefCell<HashMap<String, Rc<tokio::sync::Notify>>>,
+    /// Why the next choice of a model fails.
+    pub refuses: RefCell<Option<&'static str>>,
 }
 impl Default for FakeModels {
     fn default() -> Self {
@@ -50,6 +54,8 @@ impl Default for FakeModels {
             finish_chatgpt: RefCell::new(None),
             looked: std::cell::Cell::new(0),
             unread: RefCell::new(HashSet::new()),
+            held: RefCell::new(HashMap::new()),
+            refuses: RefCell::new(None),
         }
     }
 }
@@ -203,12 +209,19 @@ impl ModelController for FakeModels {
     }
     async fn models(&self, provider: &str, _: bool) -> Result<Vec<ModelInfo>, RuntimeError> {
         self.calls.borrow_mut().push(format!("list:{provider}"));
+        let held = self.held.borrow().get(provider).cloned();
+        if let Some(held) = held {
+            held.notified().await;
+        }
         self.require(provider)?;
         self.unread.borrow_mut().remove(provider);
         Ok(self.lists.borrow().get(provider).cloned().unwrap_or_default())
     }
     async fn choose(&self, next: &str) -> Result<Option<String>, RuntimeError> {
         self.require(&self.provider(next).unwrap_or_default())?;
+        if let Some(why) = self.refuses.take() {
+            return Err(RuntimeError::plain(why));
+        }
         if let Some(info) = self.info(next) {
             let effort = *self.effort.borrow();
             if effort.is_some_and(|e| !info.efforts.iter().any(|i| i.effort == e)) {

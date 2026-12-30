@@ -243,7 +243,7 @@ impl Code {
 
     /// Takes `cost` from what's left to the questions of this code; None when less is left.
     fn take(&self, cost: usize) -> Option<()> {
-        self.asked.left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(cost)).ok().map(drop)
+        self.asked.left.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(cost)).ok().map(drop)
     }
 }
 

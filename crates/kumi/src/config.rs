@@ -38,6 +38,13 @@ pub enum LoginMethod {
 pub enum AppConfig {
     Help,
     Version,
+    /// `--panel`: serve the panel in the producer's DAW from their own session.
+    Panel,
+    /// `panel device [--install]`: the Max for Live devices that show the panel inside Live, built for this machine.
+    PanelDevice {
+        /// `--install`: also put them where Live's Browser lists the producer's own devices.
+        install: bool,
+    },
     Bridge {
         yes: bool,
         allow_dirty: bool,
@@ -926,7 +933,7 @@ pub fn chatgpt_sign_in(env: &Env) -> LoginMethod {
     }
 }
 /// Kumi's commands, for an unknown one that's probably one of them misspelled.
-const COMMANDS: [&str; 14] = [
+const COMMANDS: [&str; 15] = [
     "auth",
     "bridge",
     "doctor",
@@ -937,6 +944,7 @@ const COMMANDS: [&str; 14] = [
     "login",
     "logout",
     "model",
+    "panel",
     "report",
     "uninstall",
     "update",
@@ -1035,6 +1043,23 @@ pub fn load_config(args: &[String], env: &Env) -> Result<AppConfig, RuntimeError
             Some("auth") => return Ok(AppConfig::Auth { auth_file: load_auth_file(env)?, settings_file: load_settings_file(env)? }),
             _ => {}
         }
+    }
+    // The panel's server: the producer's own session, served to the panel in their DAW.
+    if args.iter().any(|arg| arg == "--panel") {
+        let (rest, _) = take_daw(args, env)?;
+        if rest.iter().all(|arg| arg == "--panel") {
+            return Ok(AppConfig::Panel);
+        }
+        return Err(RuntimeError::plain("Use: --panel, on its own or with --daw <daw>."));
+    }
+    // The devices the panel lives in inside Live, built for this machine: no DAW option, since they are Live's devices
+    // and nothing of this Kumi's DAW choice changes what goes in them.
+    if first == Some("panel") {
+        return match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["panel", "device"] => Ok(AppConfig::PanelDevice { install: false }),
+            ["panel", "device", "--install"] => Ok(AppConfig::PanelDevice { install: true }),
+            _ => Err(RuntimeError::plain("Use: panel device [--install].")),
+        };
     }
     // The doctor and the report speak of the DAW asked for (`--daw reaper doctor`, KUMI_DAW), else of the one a session
     // would work with.

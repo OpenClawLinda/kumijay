@@ -439,6 +439,62 @@ async fn an_answer_shows_whole_when_an_earlier_operations_end_reaches_the_screen
         .await;
 }
 
+/// `/panel` over a session on a thread of its own, which is what the screen has: a prompt typed in the screen and one the
+/// panel sends are both answered to the panel, their words and their end, each once. What such a session says comes only
+/// through its handle.
+#[tokio::test(flavor = "current_thread")]
+async fn a_panel_served_from_the_screen_hears_a_session_on_its_own_thread() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::protocol::Message;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let build: Build =
+                Box::new(|emit| async move { Ok(Built::new(Rc::new(Late { emit, status: RefCell::new(idle()) }))) }.boxed_local());
+            let session = Threaded::spawn(build).await.unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let env = kumi_types::system::Env::from([("KUMI_HOME".to_string(), home.path().display().to_string())]);
+            let serving = kumi::panel::serving(session.clone(), env);
+            let h = Harness::on(120, 36, session.clone(), |options| options.panel_server = Some(serving));
+            h.start().await;
+            until("session ready for a command", || !h.app.starting_session()).await;
+            h.type_text("/panel\r").await;
+            h.wait_for("127.0.0.1").await;
+            let said: serde_json::Value = serde_json::from_slice(&std::fs::read(home.path().join("ui.json")).unwrap()).unwrap();
+            let stream = tokio::net::TcpStream::connect(("127.0.0.1", said["port"].as_u64().unwrap() as u16)).await.unwrap();
+            let (mut socket, _) = tokio_tungstenite::client_async(said["ws"].as_str().unwrap(), stream).await.unwrap();
+            for from_panel in [false, true] {
+                if from_panel {
+                    socket.send(Message::Text(r#"{"type":"prompt","text":"make the bass darker"}"#.into())).await.unwrap();
+                } else {
+                    h.input.write("make the bass darker\r");
+                }
+                let mut heard = vec![];
+                // The answer's end, then the answer to one thing more asked: nothing came between them.
+                while heard.last().is_none_or(|last| last != "focus") {
+                    match tokio::time::timeout(Duration::from_secs(5), socket.next()).await {
+                        Ok(Some(Ok(Message::Text(text)))) => {
+                            let said: serde_json::Value = serde_json::from_str(&text).unwrap();
+                            let kind = said["type"].as_str().unwrap().to_string();
+                            if kind == "turn.done" {
+                                // Its reply comes after everything the session had said by then.
+                                session.send(op::Refresh {}.into()).await.unwrap();
+                                socket.send(Message::Text(r#"{"type":"focus"}"#.into())).await.unwrap();
+                            }
+                            if kind != "ready" {
+                                heard.push(kind);
+                            }
+                        }
+                        Ok(Some(Ok(_))) => {}
+                        other => panic!("the panel heard nothing more (from the panel: {from_panel}): {other:?} after {heard:?}"),
+                    }
+                }
+                assert_eq!(heard, ["text.delta", "turn.done", "focus"], "from the panel: {from_panel}");
+            }
+            h.close().await;
+        })
+        .await;
+}
+
 /// The worker has received the request but has not started it yet, as when it is reading attachments.
 /// A cancellation this early would miss the operation.
 struct Slow {

@@ -30,4 +30,5 @@ mod own_providers;
 mod own_session_catchup;
 mod serve;
 mod serve_daw;
+mod serve_ui;
 mod take_back_daws;

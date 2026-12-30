@@ -68,6 +68,13 @@ pub struct ModelInfo {
     /// "deprecated", "beta" or "alpha".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// The line its provider's list puts it in (Claude's "opus"), which newer models of that line follow. Never worked out
+    /// from its name: Anthropic asks for that, and other providers' lists have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// The model (`provider/model`) its provider's list says to use instead of this one (ChatGPT's `upgrade`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer: Option<String>,
     /// What its provider says of it beside its name (Venice's "private").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
@@ -85,6 +92,18 @@ impl ModelInfo {
         self.efforts.retain(|level| seen.insert(level.effort));
         self.default_effort = self.default_effort.filter(|level| self.supports_effort(*level));
     }
+}
+/// The older models of a provider's list, as the provider tells them apart: a newer one of the same line comes before it
+/// (Anthropic lists the newest first), or the list has the one to use instead. Where a list says neither, none is.
+pub fn older_models(models: &[ModelInfo]) -> Vec<&ModelInfo> {
+    let mut lines = std::collections::HashSet::new();
+    models
+        .iter()
+        .filter(|model| {
+            let follows = model.line.as_deref().is_some_and(|line| !lines.insert(line));
+            follows || model.newer.as_ref().is_some_and(|newer| *newer != model.id && models.iter().any(|other| other.id == *newer))
+        })
+        .collect()
 }
 /// What a model takes beside words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +305,7 @@ pub async fn list_models(provider: ProviderId, options: ListOptions) -> Result<V
                 let model = row["slug"].as_str().unwrap();
                 let mut info = named(provider, model, text(&row["display_name"], 60));
                 info.description = text(&row["description"], 200);
+                info.newer = row["upgrade"]["model"].as_str().map(|newer| format!("{provider}/{newer}"));
                 info.effort_listed = row["supported_reasoning_levels"].is_array();
                 (info.efforts, info.default_effort) = reasoning_levels(row).unwrap_or_default();
                 info.service_tiers = row["service_tiers"]
@@ -382,6 +402,7 @@ async fn list_with_key(provider: ProviderId, key: &str, options: &Transport) -> 
             let anthropic = listing == Listing::Anthropic;
             let mut info =
                 named(provider, listed["id"].as_str().unwrap(), if anthropic { text(&listed["display_name"], 60) } else { None });
+            info.line = if anthropic { text(&listed["line"], 40) } else { None };
             let supplied = if anthropic { anthropic_efforts(listed).map(|levels| (levels, None)) } else { reasoning_levels(listed) };
             let listed = if let Some(levels) = supplied {
                 (info.efforts, info.default_effort) = levels;

@@ -220,6 +220,26 @@ static UNPROTECTED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(Non
 pub fn unprotected_notice() -> Option<String> {
     UNPROTECTED.lock().ok().and_then(|mut said| said.take())
 }
+/// The saved sign-ins with a plan that this Kumi has no way to use, by the name they are saved under: another Kumi saved
+/// them. They stay in the file, as every entry this Kumi doesn't know does.
+pub fn unsupported(saved: &IndexMap<String, Credential>) -> Vec<&str> {
+    saved
+        .iter()
+        .filter(|(name, credential)| matches!(credential, Credential::Oauth(_)) && *name != super::openai_codex::OPENAI_CODEX)
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+/// What the producer should hear of those, or None when there are none (or the file can't be read, which is said elsewhere).
+pub async fn unsupported_notice(store: &dyn CredentialStore) -> Option<String> {
+    let saved = store.list().await.ok()?;
+    let names = unsupported(&saved).join(" and ");
+    (!names.is_empty()).then(|| {
+        format!(
+            "This Kumi doesn't support the sign-in saved for {names}, so it isn't used. Sign in another way with /login in Kumi, or: {} login",
+            *kumi_types::command::KUMI
+        )
+    })
+}
 /// Whether this process looks at the credential file at `path` for the first time (`secure_once`).
 fn first_look(path: &Path) -> bool {
     static SEEN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);

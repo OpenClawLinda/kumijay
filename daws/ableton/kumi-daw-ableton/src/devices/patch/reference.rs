@@ -4,7 +4,9 @@
 //! that only set something in it (its attributes, and the methods its page says send nothing). Max's bundled packages
 //! count, their pages wherever their docs folder keeps them (not Gen's or RNBO's, whose operators share names with
 //! Max's objects), and so do the abstractions Max ships. It's learned once for each Max and kept in Kumi's folder with where each object's page is, so the page is
-//! read when it's asked for ([`super::page`]); none of Max's files are carried in Kumi.
+//! read when it's asked for ([`super::page`]); none of Max's files are carried in Kumi. One object is Kumi's own rather
+//! than learned — `jweb`, which renders Kumi's panel — so the device builder can build the panel's device even before a
+//! machine's Max is learned.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -137,6 +139,30 @@ pub struct Object {
 /// The page of the attributes every box has (hidden, presentation_rect, varname…).
 const BOX_PAGE: &str = "jbox";
 
+/// The objects Kumi knows of its own, whatever this machine's Max says, with the inlets and outlets Max gives them.
+/// `jweb` renders Kumi's panel: the assistant panel is a web page in a device's face, so the device builder has to know
+/// the box (and its ports) before it can build one, even where the learned reference never fitted its page.
+static BUILTIN: LazyLock<BTreeMap<&'static str, Object>> = LazyLock::new(|| {
+    BTreeMap::from([(
+        "jweb",
+        Object {
+            module: "m4l".into(),
+            digest: "Renders a web page in a box, with Chromium: the face of Kumi's panel.".into(),
+            inlets: Count::Fixed { count: 1 },
+            outlets: Count::Fixed { count: 1 },
+            outlet_types: vec![String::new()],
+            seen: 1,
+            held: vec![0, 1, 2],
+            ..Object::default()
+        },
+    )])
+});
+
+/// An object Kumi knows of its own, whatever this machine's Max and the learned reference say: the `jweb` of Kumi's panel.
+pub fn builtin(class: &str) -> Option<&'static Object> {
+    BUILTIN.get(class).or_else(|| BUILTIN.get(catalog().canonical(class)))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Reference {
     /// What it was learned from, so a different Max is learned anew.
@@ -163,9 +189,10 @@ impl Object {
 }
 
 impl Reference {
-    /// An object by its class, or the class an alias stands for ("t" is trigger).
+    /// An object by its class, or the class an alias stands for ("t" is trigger), or one Kumi knows of its own (the
+    /// `jweb` of Kumi's panel) where the learned reference has it not.
     pub fn object(&self, class: &str) -> Option<&Object> {
-        self.objects.get(class).or_else(|| self.objects.get(catalog().canonical(class)))
+        self.objects.get(class).or_else(|| self.objects.get(catalog().canonical(class))).or_else(|| builtin(class))
     }
 
     /// An object's ports for a box's text ("route a b c"): None for a class the reference doesn't know, one whose
@@ -816,6 +843,19 @@ mod tests {
 
     fn instance(args: &[&str], inlets: usize, outlets: usize) -> Instance {
         Instance { args: args.iter().map(|arg| arg.to_string()).collect(), inlets, outlets, outlet_types: vec![], version: [9, 0, 0] }
+    }
+
+    #[test]
+    fn the_panels_browser_is_known_with_one_inlet_and_one_outlet() {
+        // The device of Kumi's panel is a browser box on its face: Kumi knows jweb of its own, so a device can be built with
+        // it before this machine's Max is learned, with the one inlet and one outlet Max gives it.
+        let reference = Reference::default();
+        assert_eq!(builtin("jweb").map(|object| (object.inlets.of(&[]), object.outlets.of(&[]))), Some((1, 1)));
+        for text in ["jweb", "jweb http://127.0.0.1:1/", "jweb @url http://127.0.0.1:1/"] {
+            let ports = reference.ports(text).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!((ports.inlets, ports.outlets), (1, 1), "{text}");
+        }
+        assert!(reference.object("jwebx").is_none(), "only jweb is Kumi's own");
     }
 
     #[test]

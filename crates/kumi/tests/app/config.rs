@@ -813,3 +813,30 @@ fn a_model_server_says_how_it_takes_a_request_and_old_entries_stay_chat_completi
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(saved["modelServers"], servers);
 }
+
+#[test]
+fn panel_is_its_own_way_to_run_and_takes_only_a_daw() {
+    let env = env();
+    let config = |args: &[&str]| load_config(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &env);
+    assert_eq!(config(&["--panel"]).unwrap(), kumi::config::AppConfig::Panel);
+    assert_eq!(config(&["--daw", "reaper", "--panel"]).unwrap(), kumi::config::AppConfig::Panel);
+    for argv in [&["--panel", "-p", "hello"][..], &["--panel", "--inference-only"], &["--panel", "now"]] {
+        let refused = config(argv).unwrap_err().to_string();
+        assert_eq!(refused, "Use: --panel, on its own or with --daw <daw>.", "{argv:?}");
+    }
+}
+
+#[test]
+fn the_panel_device_is_lives_and_takes_only_install() {
+    let env = env();
+    let config = |args: &[&str], env: &Env| load_config(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), env);
+    assert_eq!(config(&["panel", "device"], &env).unwrap(), kumi::config::AppConfig::PanelDevice { install: false });
+    assert_eq!(config(&["panel", "device", "--install"], &env).unwrap(), kumi::config::AppConfig::PanelDevice { install: true });
+    for argv in [&["panel"][..], &["panel", "device", "--yes"], &["panel", "device", "--install", "now"], &["panel", "install"]] {
+        assert_eq!(config(argv, &env).unwrap_err().to_string(), "Use: panel device [--install].", "{argv:?}");
+    }
+    // Live's device, whatever DAW a producer works with: none of the DAW choice goes in it, and KUMI_DAW can't stop it.
+    let mut reaper = env.clone();
+    reaper.insert("KUMI_DAW".into(), "reaper".into());
+    assert_eq!(config(&["panel", "device", "--install"], &reaper).unwrap(), kumi::config::AppConfig::PanelDevice { install: true });
+}

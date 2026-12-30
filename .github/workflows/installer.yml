@@ -10,11 +10,9 @@ name: Installer
 # "Minimal CI"): the nightly run is the first to build and install main's bundle.
 
 on:
-  push:
-    tags: ["v*"]
-  schedule:
-    - cron: "47 5 * * *"
-  # Every platform, by hand (on any branch), as a tag runs them.
+  # Off in KUMIJAY, which publishes no bundles of its own: no tag and no night starts it, and what it builds is Kumi's
+  # own repository's to publish (the "plan" job asks which repository this is). The file stays because the bridge's
+  # package records it (scripts/build-native-release.py).
   workflow_dispatch:
 
 permissions:
@@ -29,6 +27,7 @@ concurrency:
 jobs:
   plan:
     name: What to build
+    if: github.repository == 'user1303836/kumi'
     runs-on: ubuntu-24.04
     outputs:
       full: ${{ steps.plan.outputs.full }}

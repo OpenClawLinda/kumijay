@@ -329,6 +329,11 @@ struct Wanted {
     /// The open Set Kumi asked under (its observation key): asked again only when another Set opens.
     asked: Option<String>,
 }
+/// The model chosen, its effort, and whether it's asked for its faster tier.
+type Asks = (Option<String>, Option<kumi_ai::providers::Effort>, bool);
+fn asks(models: Option<&dyn kumi_ai::control::ModelController>) -> Asks {
+    models.map(|models| models.current()).map(|now| (now.model, now.effort, now.fast.is_some())).unwrap_or_default()
+}
 /// A conversation's system text, and what it was made from that a rebuild can't keep: the integration's own
 /// instructions, the words it adds at the end (Live's: Willington's), and whether the script of reads is offered
 /// (its paragraph is there exactly when the tool is).
@@ -392,6 +397,9 @@ struct State {
     kernel: Option<Held>,
     must_reset: bool,
     rebuild: bool,
+    /// The model chosen, its effort and whether it's asked for its faster tier, as front ends last heard them
+    /// (`SessionEvent::ModelChanged`).
+    asks: Asks,
     /// The system text this conversation's kernels use, kept as it was first made so a rebuild (a stopped answer,
     /// another model, new tools) sends the same prefix and the provider's cache still holds it.
     system: Option<SystemText>,
@@ -605,6 +613,7 @@ pub fn create_session(options: SessionOptions) -> Result<Session, RuntimeError> 
     let grace_ms = options.cancel_grace_ms.unwrap_or(500);
     let timings = options.timings.clone();
     let options_resume = options.resume.clone();
+    let asks = asks(options.models.as_deref());
     if [timeout_ms, idle_ms, turn_limit_ms, close_ms, grace_ms, options.max_turns.unwrap_or(1) as u64]
         .iter()
         .any(|n| *n == 0 || *n > 9_007_199_254_740_991)
@@ -944,6 +953,7 @@ pub fn create_session(options: SessionOptions) -> Result<Session, RuntimeError> 
                 kernel: None,
                 must_reset: false,
                 rebuild: false,
+                asks,
                 system: None,
                 system_stale: false,
                 switched: None,
@@ -4410,12 +4420,22 @@ impl Session {
         }
         Ok(())
     }
+    /// What the next message goes with changed (the model, a sign-in, the tools): the conversation carries on with it. The
+    /// front ends hear when it's the model, one that didn't choose it too.
     pub async fn reconfigure(&self) -> Result<(), RuntimeError> {
-        let mut s = self.0.state.borrow_mut();
-        if s.state == TurnState::Closed {
-            return Err(RuntimeError::plain("Session is closed"));
+        let asks = asks(self.0.options.models.as_deref());
+        let changed = {
+            let mut s = self.0.state.borrow_mut();
+            if s.state == TurnState::Closed {
+                return Err(RuntimeError::plain("Session is closed"));
+            }
+            s.rebuild = true;
+            std::mem::replace(&mut s.asks, asks.clone()) != asks
+        };
+        if changed {
+            let (model, effort, fast) = asks;
+            self.emit(SessionEvent::ModelChanged { model, effort, fast });
         }
-        s.rebuild = true;
         Ok(())
     }
     pub async fn close(&self) -> Result<(), RuntimeError> {

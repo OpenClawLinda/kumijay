@@ -940,6 +940,31 @@ impl TuiApp {
                 self.finish(0, None).await;
                 return Ok(());
             }
+            Effect::Panel { words } => {
+                self.clear_editor();
+                let Some(control) = self.0.options.panel_server.clone() else { return Ok(()) };
+                if words.trim() == "stop" {
+                    let line = match (control.stop)() {
+                        true => "[panel] Kumi isn't serving the panel any more.".to_string(),
+                        false => "[panel] Kumi wasn't serving the panel.".to_string(),
+                    };
+                    self.notice(&line, crate::tui::transcript::NoticeTone::Info);
+                    return Ok(());
+                }
+                if !words.trim().is_empty() {
+                    self.notice("[panel] /panel serves the panel; /panel stop ends it.", crate::tui::transcript::NoticeTone::Warn);
+                    return Ok(());
+                }
+                if let Some(where_to_look) = (control.serving)() {
+                    self.notice(&format!("[panel] {where_to_look}"), crate::tui::transcript::NoticeTone::Info);
+                    return Ok(());
+                }
+                match (control.start)().await {
+                    Ok(where_to_look) => self.notice(&format!("[panel] {where_to_look}"), crate::tui::transcript::NoticeTone::Info),
+                    Err(error) => self.error(&error),
+                }
+                return Ok(());
+            }
             Effect::Settings { filter } => {
                 if self.open_settings(&filter) {
                     self.clear_editor();

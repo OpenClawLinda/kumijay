@@ -227,6 +227,22 @@ async fn mirelo_status_and_removal_keep_chat_signins_and_keys_private() {
     assert!(!f.out.0.borrow().contains("private-chat"));
 }
 
+/// A sign-in with a plan that another Kumi saved, and this one has no way to use: said, never used, and left as it is.
+#[tokio::test(flavor = "current_thread")]
+async fn a_saved_sign_in_this_kumi_doesnt_support_is_said_and_left() {
+    let f = Fixture::new(200);
+    let saved = r#"{"version":1,"credentials":{"other-plan":{"type":"oauth","access":"private-access","refresh":"private-refresh","expires":1,"accountId":"private-account"}}}"#;
+    let file = &f.env["KUMI_AUTH_FILE"];
+    std::fs::write(file, saved).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    auth_status(&f.config(&["auth"]), f.auth()).await.unwrap();
+    let said = f.out.0.borrow().clone();
+    assert!(said.contains("other-plan    saved, but this Kumi doesn't support that sign-in, so it isn't used"), "{said}");
+    assert!(!said.contains("private-"), "{said}");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), saved);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn cancelled_mirelo_onboarding_discloses_paid_use_without_enabling_an_environment_key() {
     let mut f = Fixture::new(200);
